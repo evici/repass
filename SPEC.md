@@ -93,10 +93,11 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 | `GET /api/secrets/{id}/status` | `X-Status-Token` | `{state, created_at, expires_at, opened_at, open_count, one_time, has_file, failed_attempts, burn_reason?}`. Times are RFC 3339 UTC; `opened_at` is null until the first open; `burn_reason` is `creator` or `attempts` once burned |
 | `DELETE /api/secrets/{id}` | `X-Status-Token` | Burn → `204`. Idempotent: an opened, expired, or already burned secret is left as is and still returns `204` |
 | `POST /api/requests` | create-gate | `{expires_in, respond_proof, label?, notify?}` → `201 {id, manage_token}` |
-| `GET /api/requests/{id}` | none | `{label?, expires_at, state}` for the responder |
-| `POST /api/requests/{id}/response` | `respond_proof` in body | `{respond_proof, eph_pub, meta, verifier, key_verifier, file_size?}` → `{upload_token?}`; accepted once |
-| `POST /api/requests/{id}/open` | `X-Manage-Token` + `{key_verifier, verifier}` | Same response as secret open, plus `eph_pub` |
-| `GET /api/requests/{id}/status` / `DELETE` | `X-Manage-Token` | Status / burn |
+| `GET /api/requests/{id}` | none | `{label?, expires_at, state}` for the responder; `404` once burned or expired |
+| `POST /api/requests/{id}/response` | `respond_proof` in body | `{respond_proof, eph_pub, meta, verifier, key_verifier, file_size?}` → `201 {upload_token?}`. Accepted once (`409 already_answered`); a wrong proof is `404`. A file answer is uploaded through `/api/secrets/{id}/file/*` under the request id, and an answer whose upload never completed is replaced by the next one |
+| `POST /api/requests/{id}/open` | `X-Manage-Token` + `{key_verifier, verifier}` | Same response as secret open, plus `eph_pub`; consumes the answer. The file downloads through `GET /api/secrets/{id}/file` |
+| `GET /api/requests/{id}/status` | `X-Manage-Token` | `{state, label?, created_at, expires_at, answered_at, opened_at, has_file, eph_pub?}`; `eph_pub` once answered, so the requester can derive the verifiers before opening |
+| `DELETE /api/requests/{id}` | `X-Manage-Token` | Burn → `204`. Idempotent like secret burn; an opened request stays opened |
 | `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` | n/a | OIDC (authorization code with PKCE) |
 | `GET /healthz` | none | Liveness |
 | `GET /metrics` | none, served only on `--metrics-address` | Prometheus |

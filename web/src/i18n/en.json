@@ -138,5 +138,59 @@
     "invalidTitle": "Status not available",
     "invalid": "This status link isn't valid, or the secret was removed a day after it expired.",
     "burnedRefreshFailed": "The burn request went through, but this page couldn't load the new state. Refresh to check."
+  },
+  "nav": {
+    "share": "Share a secret",
+    "request": "Request a secret"
+  },
+  "requestNew": {
+    "title": "Request a secret",
+    "description": "Get a link to send to someone, so they can send you a secret that only this browser's inbox link can decrypt.",
+    "label": "What do you need? (optional)",
+    "labelPlaceholder": "e.g. the staging database password",
+    "labelHint": "Shown to the person you ask. It's encrypted; the server can't read it.",
+    "submit": "Create request",
+    "working": "Creating…",
+    "createdTitle": "Your request is ready",
+    "createdDescription": "Send the first link to the person you're asking. Keep the inbox link for yourself.",
+    "respondLink": "Link for the sender",
+    "inboxLink": "Your inbox link",
+    "keepInboxTitle": "Save your inbox link now",
+    "keepInbox": "It holds the only key to the answer and is the only way to read the answer. It isn't stored anywhere, so if you lose it, the answer is lost.",
+    "another": "Create another request"
+  },
+  "respond": {
+    "title": "Someone is asking you for a secret",
+    "description": "Your answer is encrypted in this browser. Only the person who asked can read it, once.",
+    "asked": "They asked for",
+    "submit": "Send secret",
+    "sentTitle": "Sent",
+    "sent": "Sent. Only the person who asked can read it, and only once.",
+    "unavailableTitle": "Request not available",
+    "answered": "This request has already been answered.",
+    "gone": "This request doesn't exist, was burned, or has expired.",
+    "badLink": "This link is incomplete or damaged. Ask the person who sent it for a new one."
+  },
+  "inbox": {
+    "title": "Your secret request",
+    "description": "Only you have this link. Bookmark it to check back later.",
+    "label": "You asked for",
+    "state_open": "Waiting for an answer",
+    "state_answered": "Answered",
+    "state_opened": "Opened",
+    "state_burned": "Burned",
+    "state_expired": "Expired",
+    "answered": "Answer received",
+    "opened": "Answer opened",
+    "open": "Open answer",
+    "openHint": "The answer can be opened once. Be ready to copy or save it.",
+    "answerTitle": "Answer",
+    "answerConsumed": "The answer has been deleted from the server. Copy it now; it won't be shown again.",
+    "undecryptable": "The answer was opened but couldn't be decrypted, so it may now be deleted. Ask the sender to answer a new request.",
+    "burn": "Burn request",
+    "burnConfirm": "Burn this request now? Its links stop working, any answer is deleted, and this can't be undone.",
+    "invalidTitle": "Inbox not available",
+    "invalid": "This inbox link isn't valid, or the request was removed a day after it expired.",
+    "fileConsumed": "The answer has been deleted from the server. Save the file now: it can be downloaded once, within 15 minutes."
   }
 }

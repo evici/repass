@@ -27,6 +27,13 @@ type Store interface {
 	AppendPart(ctx context.Context, id, token string, part int, r io.Reader, now time.Time) error
 	CompleteUpload(ctx context.Context, id, token string, now time.Time) error
 	ReadFile(ctx context.Context, id, token string, w io.Writer, now time.Time) error
+
+	CreateRequest(ctx context.Context, nr store.NewRequest, now time.Time) (store.CreatedRequest, error)
+	RequestInfo(ctx context.Context, id string, now time.Time) (store.Request, error)
+	RequestStatus(ctx context.Context, id, manageToken string, now time.Time) (store.Request, error)
+	Respond(ctx context.Context, id string, proof []byte, ns store.NewSecret, now time.Time) (string, error)
+	OpenRequest(ctx context.Context, id, manageToken string, keyVerifier, verifier []byte, now time.Time) (store.Opened, error)
+	BurnRequest(ctx context.Context, id, manageToken string, now time.Time) error
 }
 
 type Config struct {
@@ -71,6 +78,12 @@ func New(st Store, cfg Config, now func() time.Time) http.Handler {
 	mux.HandleFunc("PUT /api/secrets/{id}/file/{part}", a.uploadPart)
 	mux.HandleFunc("POST /api/secrets/{id}/file/complete", a.completeUpload)
 	mux.HandleFunc("GET /api/secrets/{id}/file", a.downloadFile)
+	mux.HandleFunc("POST /api/requests", a.createRequest)
+	mux.HandleFunc("GET /api/requests/{id}", a.requestInfo)
+	mux.HandleFunc("POST /api/requests/{id}/response", a.respond)
+	mux.HandleFunc("POST /api/requests/{id}/open", a.openRequest)
+	mux.HandleFunc("GET /api/requests/{id}/status", a.requestStatus)
+	mux.HandleFunc("DELETE /api/requests/{id}", a.burnRequest)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})
@@ -103,6 +116,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
 	case errors.Is(err, store.ErrSizeMismatch):
 		writeError(w, http.StatusBadRequest, "size_mismatch")
+	case errors.Is(err, store.ErrAnswered):
+		writeError(w, http.StatusConflict, "already_answered")
 	default:
 		log.Printf("api: store: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal")
@@ -163,54 +178,21 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 		KeyVerifier string `json:"key_verifier"`
 		FileSize    *int64 `json:"file_size"` // ciphertext stream bytes; present for file secrets
 	}
-	// Room for the base64 meta plus the other fields.
-	limit := int64(a.cfg.MaxTextBytes+metaOverhead)*4/3 + 1024
-	if !decode(w, r, limit, &req) {
+	if !decode(w, r, a.metaBodyLimit(), &req) {
 		return
 	}
-	meta, err := b64.DecodeString(req.Meta)
-	switch {
-	case err != nil:
-		writeError(w, http.StatusBadRequest, "invalid_meta")
-		return
-	case len(meta)-metaOverhead > a.cfg.MaxTextBytes:
-		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
-		return
-	case len(meta) < metaOverhead || meta[0] != metaVersion || meta[1] > maxMetaFlags:
-		writeError(w, http.StatusBadRequest, "invalid_meta")
-		return
-	}
-	verifier, ok := decodeVerifier(req.Verifier)
-	keyVerifier, kok := decodeVerifier(req.KeyVerifier)
-	if !ok || !kok {
-		writeError(w, http.StatusBadRequest, "invalid_verifier")
+	ns, ok := a.newSecret(w, req.Meta, req.Verifier, req.KeyVerifier, req.FileSize)
+	if !ok {
 		return
 	}
 	if req.ExpiresIn == nil || !a.validExpiry(*req.ExpiresIn) {
 		writeError(w, http.StatusBadRequest, "invalid_expiry")
 		return
 	}
-	if req.FileSize != nil {
-		switch {
-		case *req.FileSize < env.StreamSize(0):
-			writeError(w, http.StatusBadRequest, "bad_request")
-			return
-		case *req.FileSize > env.StreamSize(a.cfg.MaxFileBytes):
-			writeError(w, http.StatusRequestEntityTooLarge, "too_large")
-			return
-		}
-	}
-	oneTime := req.OneTime == nil || *req.OneTime
 	now := a.now()
-	c, err := a.st.CreateSecret(r.Context(), store.NewSecret{
-		Meta:        meta,
-		Verifier:    verifier,
-		KeyVerifier: keyVerifier,
-		OneTime:     oneTime,
-		ExpiresAt:   now.Add(time.Duration(*req.ExpiresIn) * time.Second),
-		HasFile:     req.FileSize != nil,
-		FileSize:    ptrValue(req.FileSize),
-	}, now)
+	ns.OneTime = req.OneTime == nil || *req.OneTime
+	ns.ExpiresAt = now.Add(time.Duration(*req.ExpiresIn) * time.Second)
+	c, err := a.st.CreateSecret(r.Context(), ns, now)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -222,21 +204,89 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, resp)
 }
 
-func (a *api) openSecret(w http.ResponseWriter, r *http.Request) {
+// metaBodyLimit is the largest JSON body carrying a meta envelope: room for
+// the base64 meta plus the other fields.
+func (a *api) metaBodyLimit() int64 { return int64(a.cfg.MaxTextBytes+metaOverhead)*4/3 + 1024 }
+
+// decodeMeta checks a base64 meta envelope (or label) against the format and
+// size limit. On failure it writes the error response and returns false.
+func (a *api) decodeMeta(w http.ResponseWriter, s string, maxFlags byte) ([]byte, bool) {
+	meta, err := b64.DecodeString(s)
+	switch {
+	case err != nil:
+		writeError(w, http.StatusBadRequest, "invalid_meta")
+	case len(meta)-metaOverhead > a.cfg.MaxTextBytes:
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+	case len(meta) < metaOverhead || meta[0] != metaVersion || meta[1] > maxFlags:
+		writeError(w, http.StatusBadRequest, "invalid_meta")
+	default:
+		return meta, true
+	}
+	return nil, false
+}
+
+// newSecret validates the parts of a secret or answer the client encrypted.
+// On failure it writes the error response and returns false.
+func (a *api) newSecret(w http.ResponseWriter, meta64, verifier64, keyVerifier64 string, fileSize *int64) (store.NewSecret, bool) {
+	meta, ok := a.decodeMeta(w, meta64, maxMetaFlags)
+	if !ok {
+		return store.NewSecret{}, false
+	}
+	verifier, ok := decodeVerifier(verifier64)
+	keyVerifier, kok := decodeVerifier(keyVerifier64)
+	if !ok || !kok {
+		writeError(w, http.StatusBadRequest, "invalid_verifier")
+		return store.NewSecret{}, false
+	}
+	if fileSize != nil {
+		switch {
+		case *fileSize < env.StreamSize(0):
+			writeError(w, http.StatusBadRequest, "bad_request")
+			return store.NewSecret{}, false
+		case *fileSize > env.StreamSize(a.cfg.MaxFileBytes):
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+			return store.NewSecret{}, false
+		}
+	}
+	return store.NewSecret{
+		Meta:        meta,
+		Verifier:    verifier,
+		KeyVerifier: keyVerifier,
+		HasFile:     fileSize != nil,
+		FileSize:    ptrValue(fileSize),
+	}, true
+}
+
+// decodeOpen reads an open request's verifiers. On failure it writes the
+// error response and returns false.
+func decodeOpen(w http.ResponseWriter, r *http.Request) (keyVerifier, verifier []byte, ok bool) {
 	var req struct {
 		Verifier    string `json:"verifier"`
 		KeyVerifier string `json:"key_verifier"`
 	}
 	if !decode(w, r, 1024, &req) {
-		return
+		return nil, nil, false
 	}
-	verifier, ok := decodeVerifier(req.Verifier)
+	verifier, ok = decodeVerifier(req.Verifier)
 	keyVerifier, kok := decodeVerifier(req.KeyVerifier)
 	if !ok || !kok {
 		writeError(w, http.StatusBadRequest, "invalid_verifier")
+		return nil, nil, false
+	}
+	return keyVerifier, verifier, true
+}
+
+func (a *api) openSecret(w http.ResponseWriter, r *http.Request) {
+	keyVerifier, verifier, ok := decodeOpen(w, r)
+	if !ok {
 		return
 	}
 	o, err := a.st.OpenSecret(r.Context(), r.PathValue("id"), keyVerifier, verifier, a.now())
+	writeOpened(w, o, err)
+}
+
+// writeOpened answers an open; a request's answer also carries eph_pub.
+func writeOpened(w http.ResponseWriter, o store.Opened, err error) {
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -246,7 +296,8 @@ func (a *api) openSecret(w http.ResponseWriter, r *http.Request) {
 		OneTime       bool   `json:"one_time"`
 		FileSize      *int64 `json:"file_size,omitempty"`
 		DownloadToken string `json:"download_token,omitempty"`
-	}{Meta: b64.EncodeToString(o.Meta), OneTime: o.OneTime, DownloadToken: o.DownloadToken}
+		EphPub        string `json:"eph_pub,omitempty"`
+	}{Meta: b64.EncodeToString(o.Meta), OneTime: o.OneTime, DownloadToken: o.DownloadToken, EphPub: b64.EncodeToString(o.EphPub)}
 	if o.HasFile {
 		resp.FileSize = &o.FileSize
 	}

@@ -39,6 +39,7 @@ var (
 	ErrOutOfOrder    = errors.New("store: part out of order")
 	ErrTooLarge      = errors.New("store: upload exceeds declared size")
 	ErrSizeMismatch  = errors.New("store: upload size mismatch")
+	ErrAnswered      = errors.New("store: request already answered")
 )
 
 //go:embed migrations/*.sql
@@ -157,6 +158,7 @@ type NewSecret struct {
 	HasFile     bool
 	FileSize    int64 // ciphertext bytes the upload must total
 	NotifyEmail string
+	EphPub      []byte // set only for a request's answer
 }
 
 type Created struct {
@@ -167,17 +169,25 @@ type Created struct {
 
 // CreateSecret stores a new secret. File secrets start pending until CompleteUpload.
 func (s *SQLite) CreateSecret(ctx context.Context, ns NewSecret, now time.Time) (Created, error) {
-	c := Created{ID: random(16), StatusToken: random(32)}
+	return insertSecret(ctx, s.db, random(16), ns, now)
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertSecret(ctx context.Context, db execer, id string, ns NewSecret, now time.Time) (Created, error) {
+	c := Created{ID: id, StatusToken: random(32)}
 	state, uploadHash := "available", []byte(nil)
 	if ns.HasFile {
 		c.UploadToken = random(32)
 		state, uploadHash = "pending", hash([]byte(c.UploadToken))
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO secrets
-		(id, state, meta, verifier_hash, key_verifier_hash, status_hash, upload_hash, one_time, has_file, file_size, notify_email, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := db.ExecContext(ctx, `INSERT INTO secrets
+		(id, state, meta, verifier_hash, key_verifier_hash, status_hash, upload_hash, one_time, has_file, file_size, notify_email, created_at, expires_at, eph_pub)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, state, ns.Meta, hash(ns.Verifier), hash(ns.KeyVerifier), hash([]byte(c.StatusToken)), uploadHash,
-		ns.OneTime, ns.HasFile, ns.FileSize, ns.NotifyEmail, ms(now), ms(ns.ExpiresAt))
+		ns.OneTime, ns.HasFile, ns.FileSize, ns.NotifyEmail, ms(now), ms(ns.ExpiresAt), ns.EphPub)
 	if err != nil {
 		return Created{}, err
 	}
@@ -310,6 +320,7 @@ type Opened struct {
 	HasFile       bool
 	FileSize      int64
 	DownloadToken string // set when HasFile; valid for DownloadTTL
+	EphPub        []byte // set for a request's answer
 }
 
 // OpenSecret returns a secret's meta to a holder of its verifiers. One-time
@@ -317,6 +328,11 @@ type Opened struct {
 // right key with a wrong verifier (a wrong password) is counted, and the
 // MaxFailedAttempts-th one burns the secret.
 func (s *SQLite) OpenSecret(ctx context.Context, id string, keyVerifier, verifier []byte, now time.Time) (Opened, error) {
+	return s.openSecret(ctx, id, keyVerifier, verifier, now, false)
+}
+
+// openSecret opens a plain secret, or a request's answer when answer is set.
+func (s *SQLite) openSecret(ctx context.Context, id string, keyVerifier, verifier []byte, now time.Time, answer bool) (Opened, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Opened{}, err
@@ -326,9 +342,9 @@ func (s *SQLite) OpenSecret(ctx context.Context, id string, keyVerifier, verifie
 	var verifierHash, keyVerifierHash []byte
 	var expires int64
 	var failed int
-	err = tx.QueryRowContext(ctx, `SELECT meta, verifier_hash, key_verifier_hash, failed_attempts, one_time, has_file, file_size, expires_at
-		FROM secrets WHERE id = ? AND state = 'available'`, id).
-		Scan(&o.Meta, &verifierHash, &keyVerifierHash, &failed, &o.OneTime, &o.HasFile, &o.FileSize, &expires)
+	err = tx.QueryRowContext(ctx, `SELECT meta, verifier_hash, key_verifier_hash, failed_attempts, one_time, has_file, file_size, expires_at, eph_pub
+		FROM secrets WHERE id = ? AND state = 'available' AND (eph_pub IS NOT NULL) = ?`, id, answer).
+		Scan(&o.Meta, &verifierHash, &keyVerifierHash, &failed, &o.OneTime, &o.HasFile, &o.FileSize, &expires, &o.EphPub)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && ms(now) >= expires) {
 		return Opened{}, ErrNotFound
 	}
@@ -527,6 +543,12 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]string, error) {
 	}
 
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE expires_at <= ?`, ms(now.Add(-TombstoneTTL))); err != nil {
+		return nil, err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE requests SET state = 'expired', label = NULL WHERE state = 'open' AND expires_at <= ?`, ms(now)); err != nil {
+		return nil, err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM requests WHERE expires_at <= ?`, ms(now.Add(-TombstoneTTL))); err != nil {
 		return nil, err
 	}
 	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {

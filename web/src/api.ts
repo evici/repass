@@ -25,6 +25,36 @@ export interface OpenedSecret {
   download_token?: string
 }
 
+export type RequestState = 'open' | 'answered' | 'opened' | 'burned' | 'expired'
+
+/** The responder's view of a request. */
+export interface RequestInfo {
+  label?: string
+  expires_at: string // RFC 3339
+  state: RequestState
+}
+
+/** The requester's view; eph_pub is set once answered. */
+export interface RequestStatus {
+  state: RequestState
+  label?: string
+  created_at: string // RFC 3339
+  expires_at: string
+  answered_at: string | null
+  opened_at: string | null
+  has_file: boolean
+  eph_pub?: string
+}
+
+export interface RespondRequest {
+  respond_proof: string
+  eph_pub: string
+  meta: string
+  verifier: string
+  key_verifier: string
+  file_size?: number
+}
+
 export interface SecretStatus {
   state: 'pending' | 'available' | 'opened' | 'burned' | 'expired'
   created_at: string // RFC 3339
@@ -103,3 +133,23 @@ export async function fileStream(id: string, downloadToken: string): Promise<Rea
   if (!res.body) throw new ApiError(res.status, 'generic')
   return res.body
 }
+
+const requestPath = (id: string) => `/api/requests/${encodeURIComponent(id)}`
+
+export const createRequest = (req: { expires_in: number; respond_proof: string; label?: string }) =>
+  call<{ id: string; manage_token: string }>('POST', '/api/requests', req)
+
+export const requestInfo = (id: string) => call<RequestInfo>('GET', requestPath(id))
+
+export const respond = (id: string, req: RespondRequest) =>
+  call<{ upload_token?: string }>('POST', `${requestPath(id)}/response`, req)
+
+// The manage token travels only in a header, never in a URL.
+export const requestStatus = (id: string, manageToken: string) =>
+  call<RequestStatus>('GET', `${requestPath(id)}/status`, undefined, { 'X-Manage-Token': manageToken })
+
+export const openRequest = (id: string, manageToken: string, verifiers: { key_verifier: string; verifier: string }) =>
+  call<OpenedSecret>('POST', `${requestPath(id)}/open`, verifiers, { 'X-Manage-Token': manageToken })
+
+export const burnRequest = (id: string, manageToken: string) =>
+  call<object>('DELETE', requestPath(id), undefined, { 'X-Manage-Token': manageToken })

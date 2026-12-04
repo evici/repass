@@ -149,7 +149,7 @@ export function Reveal({ id }: { id: string }) {
   )
 }
 
-function Message({ title, body }: { title: string; body: string }) {
+export function Message({ title, body }: { title: string; body: string }) {
   return (
     <Alert>
       <AlertTitle>{title}</AlertTitle>
@@ -158,8 +158,11 @@ function Message({ title, body }: { title: string; body: string }) {
   )
 }
 
-/** Shows a revealed file's details; nothing is previewed. Save downloads and decrypts it in the file worker. */
-function FileCard({ file }: { file: RevealedFile }) {
+/**
+ * Shows a revealed file's details; nothing is previewed. Save downloads and
+ * decrypts it in the file worker. description replaces the default hint.
+ */
+export function FileCard({ file, description }: { file: RevealedFile; description?: string }) {
   const { t, i18n } = useTranslation()
   const [progress, setProgress] = useState<number | null>(null)
   const [url, setUrl] = useState('')
@@ -197,7 +200,9 @@ function FileCard({ file }: { file: RevealedFile }) {
     <Card>
       <CardHeader>
         <CardTitle>{t('reveal.fileTitle')}</CardTitle>
-        <CardDescription>{file.oneTime ? t('reveal.fileOneTime') : t('reveal.fileReusable')}</CardDescription>
+        <CardDescription>
+          {description ?? (file.oneTime ? t('reveal.fileOneTime') : t('reveal.fileReusable'))}
+        </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">

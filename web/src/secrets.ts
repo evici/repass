@@ -21,12 +21,12 @@ type FileMeta = { k: 'file'; name: string; type: string; size: number; note?: st
 type Meta = { k: 'text'; text: string } | FileMeta
 
 /** A text secret, or a file with text as its optional note. */
-function buildMeta(text: string, file?: File): Meta {
+export function buildMeta(text: string, file?: File): Meta {
   if (!file) return { k: 'text', text }
   return { k: 'file', name: file.name, type: file.type, size: file.size, ...(text !== '' && { note: text }) }
 }
 
-const encodeMeta = (m: Meta) => new TextEncoder().encode(JSON.stringify(m))
+export const encodeMeta = (m: Meta) => new TextEncoder().encode(JSON.stringify(m))
 
 /** Whether the text (and file name) fit the server's limit once wrapped, encoded, and padded. */
 export function metaFits(text: string, file: File | undefined, maxTextBytes: number): boolean {
@@ -34,7 +34,7 @@ export function metaFits(text: string, file: File | undefined, maxTextBytes: num
 }
 
 /** Runs one job in a fresh file worker, terminated afterwards so its memory is freed. */
-function runFileJob(job: FileJob, onProgress: (done: number) => void): Promise<Blob | undefined> {
+export function runFileJob(job: FileJob, onProgress: (done: number) => void): Promise<Blob | undefined> {
   return new Promise((resolve, reject) => {
     const w = new Worker(new URL('./crypto/worker.ts', import.meta.url), { type: 'module' })
     w.onmessage = (e: MessageEvent<FileMessage>) => {
@@ -129,7 +129,14 @@ export class UndecryptableError extends Error {}
 /** Opens and decrypts a secret. Throws api.ApiError (e.g. wrong_password, not_found). */
 export async function revealSecret(id: string, key: Key, password: string): Promise<Revealed> {
   const ks = await derive(key, password, argon2InWorker)
-  const res = await api.openSecret(id, { key_verifier: toB64(ks.keyVerifier), verifier: toB64(ks.verifier) })
+  const res = await api.openSecret(id, verifiers(ks))
+  return decryptOpened(id, ks, res)
+}
+
+export const verifiers = (ks: Keys) => ({ key_verifier: toB64(ks.keyVerifier), verifier: toB64(ks.verifier) })
+
+/** Decrypts what an open returned. Throws UndecryptableError. */
+export async function decryptOpened(id: string, ks: Keys, res: api.OpenedSecret): Promise<Revealed> {
   let meta: Meta
   try {
     meta = JSON.parse(new TextDecoder().decode(await openMeta(ks, fromB64(res.meta))))

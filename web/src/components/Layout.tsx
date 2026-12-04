@@ -10,6 +10,14 @@ export function Layout({ children }: { children: ReactNode }) {
           {t('app.name')}
         </a>
         <p className="mt-1 text-sm text-muted-foreground">{t('app.tagline')}</p>
+        <nav className="mt-3 flex justify-center gap-4 text-sm">
+          <a href="/" className="underline-offset-4 hover:underline">
+            {t('nav.share')}
+          </a>
+          <a href="/r/new" className="underline-offset-4 hover:underline">
+            {t('nav.request')}
+          </a>
+        </nav>
       </header>
       <main className="w-full max-w-xl">{children}</main>
     </div>
