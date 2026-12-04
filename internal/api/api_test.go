@@ -88,6 +88,14 @@ func envelope(n int) string {
 	return b64e.EncodeToString(b)
 }
 
+// pwEnvelope is a meta envelope whose flags mark it password-protected, so wrong
+// verifiers count toward the R5.2 limit.
+func pwEnvelope(n int) string {
+	b := randBytes(n)
+	b[0], b[1] = 0x01, 0x01
+	return b64e.EncodeToString(b)
+}
+
 var (
 	verifier    = b64e.EncodeToString(randBytes(32))
 	keyVerifier = b64e.EncodeToString(randBytes(32))
@@ -366,17 +374,31 @@ func TestWrongKeyIs403AndNotCounted(t *testing.T) {
 	wantCode(t, code, out, http.StatusOK, "")
 }
 
+// A secret without a password has no password to get wrong: a bad verifier is
+// 403 wrong_key and is not counted, so a key holder cannot burn it for others.
+func TestWrongVerifierWithoutPasswordIsWrongKey(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, map[string]any{"one_time": false})
+	for range store.MaxFailedAttempts {
+		code, out := f.open(t, id, b64e.EncodeToString(randBytes(32)))
+		wantCode(t, code, out, http.StatusForbidden, "wrong_key")
+	}
+	if st := f.status(t, id, created["status_token"].(string)); st["state"] != "available" || st["failed_attempts"] != 0.0 {
+		t.Errorf("status = %v", st)
+	}
+}
+
 // R5.2: a wrong password is 403 wrong_password and consumes nothing, but the
 // 10th burns the secret.
 func TestWrongPasswordIs403AndLimited(t *testing.T) {
 	f := newFixture(t, defaultCfg)
-	id, _ := f.create(t, nil)
+	id, _ := f.create(t, map[string]any{"meta": pwEnvelope(64)})
 	code, out := f.open(t, id, b64e.EncodeToString(randBytes(32)))
 	wantCode(t, code, out, http.StatusForbidden, "wrong_password")
 	code, out = f.open(t, id, verifier)
 	wantCode(t, code, out, http.StatusOK, "")
 
-	id, _ = f.create(t, nil)
+	id, _ = f.create(t, map[string]any{"meta": pwEnvelope(64)})
 	for i := 0; i < store.MaxFailedAttempts; i++ {
 		code, out := f.open(t, id, b64e.EncodeToString(randBytes(32)))
 		wantCode(t, code, out, http.StatusForbidden, "wrong_password")
@@ -463,7 +485,7 @@ func (f *fixture) status(t *testing.T, id, token string) map[string]any {
 // R9.1: status shows the state, created, expiry, and opened times, and the open count.
 func TestStatusReportsOpens(t *testing.T) {
 	f := newFixture(t, defaultCfg)
-	id, created := f.create(t, map[string]any{"one_time": false})
+	id, created := f.create(t, map[string]any{"one_time": false, "meta": pwEnvelope(64)})
 	tok := created["status_token"].(string)
 	t0 := f.clock.now()
 
@@ -527,7 +549,7 @@ func TestBurn(t *testing.T) {
 
 func TestBurnAfterTooManyWrongPasswords(t *testing.T) {
 	f := newFixture(t, defaultCfg)
-	id, created := f.create(t, nil)
+	id, created := f.create(t, map[string]any{"meta": pwEnvelope(64)})
 	for range store.MaxFailedAttempts {
 		f.open(t, id, b64e.EncodeToString(randBytes(32)))
 	}
@@ -599,7 +621,7 @@ func TestBurnExpiredIsNoContent(t *testing.T) {
 // A creator's burn after the password limit burned it keeps the original reason.
 func TestBurnKeepsAttemptsReason(t *testing.T) {
 	f := newFixture(t, defaultCfg)
-	id, created := f.create(t, nil)
+	id, created := f.create(t, map[string]any{"meta": pwEnvelope(64)})
 	tok := created["status_token"].(string)
 	for range store.MaxFailedAttempts {
 		f.open(t, id, b64e.EncodeToString(randBytes(32)))

@@ -103,7 +103,7 @@ func TestBurnAndExpiryClearNotifyEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 	expired := create(t, s, NewSecret{Meta: []byte("m"), NotifyEmail: "a@example.com"})
-	attempts := create(t, s, NewSecret{Meta: []byte("m"), NotifyEmail: "a@example.com", ExpiresAt: t0.Add(3 * time.Hour)})
+	attempts := create(t, s, NewSecret{Meta: pwMeta, NotifyEmail: "a@example.com", ExpiresAt: t0.Add(3 * time.Hour)})
 	for range MaxFailedAttempts {
 		s.OpenSecret(ctx, attempts.ID, kver, []byte("wrong-verifier-0123456789abcdef0"), t0)
 	}

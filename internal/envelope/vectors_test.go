@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/text/unicode/norm"
 )
 
 // The vectors pin the v1 wire format for other implementations (the web
@@ -73,13 +77,55 @@ type requestVector struct {
 	} `json:"label"`
 }
 
+// invalidVector is an input every reader must reject with the given error:
+// "malformed" (ErrMalformed) or "decrypt" (ErrDecrypt).
+type invalidVector struct {
+	Name      string `json:"name"`
+	KeyString string `json:"key_string"`
+	Hex       string `json:"hex"`
+	Error     string `json:"error"`
+}
+
 type vectors struct {
-	Comment string         `json:"comment"`
-	Pattern string         `json:"stream_plaintext"`
-	Keys    []keyVector    `json:"keys"`
-	Meta    []metaVector   `json:"meta"`
-	Streams []streamVector `json:"streams"`
-	Request requestVector  `json:"request"`
+	Comment        string          `json:"comment"`
+	Pattern        string          `json:"stream_plaintext"`
+	Keys           []keyVector     `json:"keys"`
+	Meta           []metaVector    `json:"meta"`
+	Streams        []streamVector  `json:"streams"`
+	Request        requestVector   `json:"request"`
+	InvalidKeys    []string        `json:"invalid_key_strings"`
+	InvalidMeta    []invalidVector `json:"invalid_meta"`
+	InvalidStreams []invalidVector `json:"invalid_streams"`
+	LowOrder       []string        `json:"x25519_low_order_hex"`
+}
+
+// lowOrder are the X25519 public keys whose shared secret is all zeros for
+// every private key; both request sides must reject them.
+var lowOrder = []string{
+	"0000000000000000000000000000000000000000000000000000000000000000",
+	"0100000000000000000000000000000000000000000000000000000000000000",
+	"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+	"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+}
+
+func flip(b []byte, i int) []byte {
+	out := bytes.Clone(b)
+	out[(i+len(out))%len(out)] ^= 1
+	return out
+}
+
+// sealChunk seals one stream chunk by hand, for streams no writer produces.
+func sealChunk(ks Keys, header []byte, counter uint32, last bool, plain []byte) []byte {
+	nonce := make([]byte, 12)
+	copy(nonce, header[1:])
+	binary.BigEndian.PutUint32(nonce[7:11], counter)
+	if last {
+		nonce[11] = 1
+	}
+	return gcm(ks.file).Seal(bytes.Clone(header), nonce, plain, header)
 }
 
 func seq(start, n int) []byte {
@@ -93,7 +139,7 @@ func seq(start, n int) []byte {
 func buildVectors(t *testing.T) vectors {
 	h := hex.EncodeToString
 	v := vectors{
-		Comment: "repass envelope v1 test vectors; see SPEC.md. All randomness is fixed via the *_hex nonce fields. Meta plaintexts are shown unpadded; the envelopes contain the padded form.",
+		Comment: "repass envelope v1 test vectors; see SPEC.md. All randomness is fixed via the *_hex nonce fields. Meta plaintexts are shown unpadded; the envelopes contain the padded form. Passwords are given as typed: implementations NFC-normalise them before UTF-8 encoding. invalid_* inputs must be rejected with the named error kind.",
 		Pattern: "byte i of the plaintext is i % 251",
 	}
 	inputs := []struct {
@@ -104,9 +150,11 @@ func buildVectors(t *testing.T) vectors {
 		{Key{K: [32]byte(seq(32, 32)), Password: true}, "correct horse battery staple"},
 		// Passwords are the UTF-8 bytes of the NFC-normalised string.
 		{Key{K: [32]byte(seq(64, 32)), Password: true}, "p\u00e4ssw\u00f6rd \u2713"},
+		// The same password typed in NFD gives the same keys.
+		{Key{K: [32]byte(seq(64, 32)), Password: true}, "pa\u0308sswo\u0308rd \u2713"},
 	}
-	for _, in := range inputs {
-		ks, err := in.k.Derive([]byte(in.pw))
+	for i, in := range inputs {
+		ks, err := in.k.Derive(norm.NFC.Bytes([]byte(in.pw)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,9 +162,12 @@ func buildVectors(t *testing.T) vectors {
 		if in.k.Password {
 			salt := expand(in.k.K[:], nil, "repass/v1/salt", 16)
 			kv.SaltHex = h(salt)
-			kv.Argon2Hex = h(argon2.IDKey([]byte(in.pw), salt, argonTime, argonMemory, argonThreads, 32))
+			kv.Argon2Hex = h(argon2.IDKey(norm.NFC.Bytes([]byte(in.pw)), salt, argonTime, argonMemory, argonThreads, 32))
 		}
 		v.Keys = append(v.Keys, kv)
+		if i == 3 {
+			continue // the NFD input pins normalisation only
+		}
 
 		nonce := seq(100, 12)
 		plain := `{"k":"text","text":"hunter2 ✓"}`
@@ -125,6 +176,19 @@ func buildVectors(t *testing.T) vectors {
 			t.Fatal(err)
 		}
 		v.Meta = append(v.Meta, metaVector{in.k.String(), in.pw, h(nonce), plain, h(env)})
+		if in.pw == "" {
+			// Padding bucket edges (255 bytes pad to 256, 256 to 512), an empty
+			// plaintext, and a file meta with a note.
+			for _, plain := range []string{"", strings.Repeat("a", 255), strings.Repeat("a", 256),
+				`{"k":"file","name":"report.pdf","type":"application/pdf","size":100,"note":"see page 2"}`} {
+				env, err := ks.SealMeta(bytes.NewReader(nonce), []byte(plain))
+				if err != nil {
+					t.Fatal(err)
+				}
+				v.Meta = append(v.Meta, metaVector{in.k.String(), in.pw, h(nonce), plain, h(env)})
+			}
+			v.InvalidMeta = invalidMeta(ks, in.k.String(), env)
+		}
 
 		sizes := []int{0, 1, 100}
 		if in.pw == "" {
@@ -147,6 +211,9 @@ func buildVectors(t *testing.T) vectors {
 				sv.CiphertextHex = h(buf.Bytes())
 			}
 			v.Streams = append(v.Streams, sv)
+			if in.pw == "" && n == 100 {
+				v.InvalidStreams = invalidStreams(ks, in.k.String(), buf.Bytes())
+			}
 		}
 	}
 
@@ -172,7 +239,80 @@ func buildVectors(t *testing.T) vectors {
 	r.Label.NonceHex, r.Label.Plaintext, r.Label.MetaKeyHex = h(seq(170, 12)), "Production DB password", h(lk.ks.meta[:])
 	lenv, _ := lk.Seal(bytes.NewReader(seq(170, 12)), []byte(r.Label.Plaintext))
 	r.Label.EnvelopeHex = h(lenv)
+
+	good := append([]byte{0x10}, seq(0, 32)...)
+	for _, raw := range [][]byte{
+		append([]byte{0x12}, seq(0, 32)...), // unknown flag bit
+		append([]byte{0x20}, seq(0, 32)...), // version 2
+		append([]byte{0x00}, seq(0, 32)...), // version 0
+		good[:32],                           // K one byte short (43 characters)
+		append(bytes.Clone(good), 0),        // one byte long
+	} {
+		v.InvalidKeys = append(v.InvalidKeys, b64.EncodeToString(raw))
+	}
+	s := b64.EncodeToString(good)
+	v.InvalidKeys = append(v.InvalidKeys,
+		s+"=",      // padded
+		s[:43]+"+", // standard-alphabet character
+	)
+	v.LowOrder = lowOrder
 	return v
+}
+
+func invalidMeta(ks Keys, key string, env []byte) []invalidVector {
+	// An authentic envelope whose plaintext lacks the 0x80 padding marker.
+	head := append([]byte{version, ks.flags}, seq(100, 12)...)
+	unpadded := gcm(ks.meta).Seal(bytes.Clone(head), head[2:], make([]byte, 256), head[:2])
+	withFlags := bytes.Clone(env)
+	withFlags[1] = flagPassword
+	v2 := bytes.Clone(env)
+	v2[0] = 2
+	var out []invalidVector
+	for _, c := range []struct {
+		name string
+		b    []byte
+		err  string
+	}{
+		{"tag bit flipped", flip(env, -1), "decrypt"},
+		{"ciphertext bit flipped", flip(env, 14), "decrypt"},
+		{"nonce bit flipped", flip(env, 2), "decrypt"},
+		{"tag truncated", env[:len(env)-1], "decrypt"},
+		{"flags differ from the key", withFlags, "malformed"},
+		{"version 2", v2, "malformed"},
+		{"shorter than header and tag", env[:29], "malformed"},
+		{"authentic but no padding marker", unpadded, "malformed"},
+	} {
+		out = append(out, invalidVector{c.name, key, hex.EncodeToString(c.b), c.err})
+	}
+	return out
+}
+
+func invalidStreams(ks Keys, key string, ct []byte) []invalidVector {
+	header := ct[:headerSize]
+	body := ct[headerSize:]
+	plain := pattern(100)
+	v2 := bytes.Clone(ct)
+	v2[0] = 2
+	var out []invalidVector
+	for _, c := range []struct {
+		name string
+		b    []byte
+		err  string
+	}{
+		{"last byte dropped", ct[:len(ct)-1], "decrypt"},
+		{"trailing byte", append(bytes.Clone(ct), 0), "decrypt"},
+		{"nonce prefix bit flipped", flip(ct, 3), "decrypt"},
+		{"chunk bit flipped", flip(ct, headerSize), "decrypt"},
+		{"version 2", v2, "malformed"},
+		{"header only", bytes.Clone(header), "decrypt"},
+		{"header cut short", ct[:headerSize-1], "malformed"},
+		{"only chunk not marked last", sealChunk(ks, header, 0, false, plain), "decrypt"},
+		{"only chunk has counter 1", sealChunk(ks, header, 1, true, plain), "decrypt"},
+		{"chunk tag bit flipped", append(bytes.Clone(header), flip(body, -1)...), "decrypt"},
+	} {
+		out = append(out, invalidVector{c.name, key, hex.EncodeToString(c.b), c.err})
+	}
+	return out
 }
 
 func TestVectors(t *testing.T) {
@@ -206,26 +346,65 @@ func TestVectorsDecrypt(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range v.Meta {
-		k, err := ParseKey(m.KeyString)
+	keys := func(s, pw string) Keys {
+		t.Helper()
+		k, err := ParseKey(s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ks, _ := k.Derive([]byte(m.Password))
-		env, _ := hex.DecodeString(m.EnvelopeHex)
+		ks, err := k.Derive(norm.NFC.Bytes([]byte(pw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ks
+	}
+	unhex := func(s string) []byte {
+		t.Helper()
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	kinds := map[string]error{"malformed": ErrMalformed, "decrypt": ErrDecrypt}
+	for _, m := range v.Meta {
+		ks := keys(m.KeyString, m.Password)
+		env := unhex(m.EnvelopeHex)
 		if got, err := ks.OpenMeta(env); err != nil || string(got) != m.Plaintext {
 			t.Errorf("meta vector %s: %q, %v", m.KeyString, got, err)
 		}
 	}
 	for _, s := range v.Streams {
 		if s.CiphertextHex == "" {
-			continue
+			continue // only its hash is pinned; TestVectors covers it
 		}
-		k, _ := ParseKey(s.KeyString)
-		ks, _ := k.Derive([]byte(s.Password))
-		ct, _ := hex.DecodeString(s.CiphertextHex)
-		if got, err := open(ks, ct); err != nil || !bytes.Equal(got, pattern(s.Size)) {
+		ks := keys(s.KeyString, s.Password)
+		if got, err := open(ks, unhex(s.CiphertextHex)); err != nil || !bytes.Equal(got, pattern(s.Size)) {
 			t.Errorf("stream vector size %d: %v", s.Size, err)
+		}
+	}
+	for _, m := range v.InvalidMeta {
+		if _, err := keys(m.KeyString, "").OpenMeta(unhex(m.Hex)); !errors.Is(err, kinds[m.Error]) {
+			t.Errorf("invalid meta %q: %v, want %s", m.Name, err, m.Error)
+		}
+	}
+	for _, s := range v.InvalidStreams {
+		if _, err := open(keys(s.KeyString, ""), unhex(s.Hex)); !errors.Is(err, kinds[s.Error]) {
+			t.Errorf("invalid stream %q: %v, want %s", s.Name, err, s.Error)
+		}
+	}
+	for _, s := range v.InvalidKeys {
+		if _, err := ParseKey(s); !errors.Is(err, ErrMalformed) {
+			t.Errorf("ParseKey(%q) = %v, want ErrMalformed", s, err)
+		}
+	}
+	priv, _ := ecdh.X25519().NewPrivateKey(seq(1, 32))
+	for _, p := range v.LowOrder {
+		if _, err := ResponderKeys(priv, unhex(p)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("ResponderKeys(low-order %s) = %v", p, err)
+		}
+		if _, err := RequesterKeys(priv, unhex(p)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("RequesterKeys(low-order %s) = %v", p, err)
 		}
 	}
 }

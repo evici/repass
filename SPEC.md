@@ -135,7 +135,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 
 **R5 Optional password.**
 - R5.1 With a password, the correct password decrypts.
-- R5.2 A wrong password returns `403 wrong_password`, does not consume a one-time secret, and allows a retry. The 10th wrong password for a secret burns it.
+- R5.2 A wrong password returns `403 wrong_password`, does not consume a one-time secret, and allows a retry. The 10th wrong password for a secret burns it. Only secrets with a password count: for a secret without one (meta flags bit 0 clear), a wrong verifier is a wrong key (R6.2), so a key holder cannot burn it for other recipients.
 - R5.3 The Argon2 parameters are not read from the envelope; the format version fixes them.
 
 **R6 Link/key split.**

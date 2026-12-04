@@ -206,9 +206,25 @@ func TestGetRefusesToOverwrite(t *testing.T) {
 	}
 }
 
+func TestPrintable(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain ąč text\n\ttabbed": "plain ąč text\n\ttabbed",
+		"a\x1b[2Jb":               `a\x1b[2Jb`,
+		"a\rb\x07":                `a\rb\a`,
+		"a\u009bb":                `a\u009bb`,
+	} {
+		if got := printable(in); got != want {
+			t.Errorf("printable(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSafeName(t *testing.T) {
 	for name, want := range map[string]string{
 		"report.pdf": "report.pdf", "../../etc/passwd": "", "a/b": "", `a\b`: "", "..": "", ".": "", "": "",
+		"my report (v2).pdf": "my report (v2).pdf", "ataskaita-ąč.txt": "ataskaita-ąč.txt",
+		".npmrc": "", ".envrc": "", "a\x1b[2Jb": "", "a\nb": "", "a\u0085b": "", "a\u202eb": "",
+		"C:evil": "", "a.txt:stream": "", "NUL": "", "con.txt": "", "LPT1": "", "com9.log": "", "a.": "", "a ": "",
 	} {
 		if got := safeName(name); got != want {
 			t.Errorf("safeName(%q) = %q, want %q", name, got, want)

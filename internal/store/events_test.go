@@ -38,7 +38,7 @@ func TestOpenedCarriesExpiry(t *testing.T) {
 // still counts as a wrong password for the API.
 func TestBurningWrongPasswordIsReported(t *testing.T) {
 	s, _ := openStore(t)
-	c := create(t, s, NewSecret{Meta: []byte("m"), OneTime: true})
+	c := create(t, s, NewSecret{Meta: pwMeta, OneTime: true})
 	for i := 1; i <= MaxFailedAttempts; i++ {
 		o, err := s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
 		wantErr(t, err, ErrWrongPassword)
@@ -62,7 +62,7 @@ func newReq(t *testing.T, s *SQLite, expires time.Time) CreatedRequest {
 
 func answer(t *testing.T, s *SQLite, id string, hasFile bool) {
 	t.Helper()
-	ns := NewSecret{Meta: []byte("m"), Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: hasFile, FileSize: 1}
+	ns := NewSecret{Meta: pwMeta, Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: hasFile, FileSize: 1}
 	if _, exp, err := s.Respond(ctx, id, []byte("proof"), ns, t0); err != nil || exp.IsZero() {
 		t.Fatalf("respond: %v, expires %v", err, exp)
 	}

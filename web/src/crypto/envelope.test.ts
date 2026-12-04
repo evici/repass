@@ -8,6 +8,7 @@ import {
   derive,
   encryptFile,
   encryptStream,
+  EnvelopeError,
   fromHex,
   generateRequestKeyPair,
   importPrivateKey,
@@ -124,6 +125,43 @@ describe('vectors', () => {
     expect(toHex(await sealLabel(lk, utf8(r.label.plaintext), fromHex(r.label.nonce_hex)))).toBe(r.label.envelope_hex)
     expect(text(await openLabel(lk, fromHex(r.label.envelope_hex)))).toBe(r.label.plaintext)
     expect(toHex(await respondProof(fromHex(r.req_pub_hex)))).toBe(r.respond_proof_hex)
+  })
+})
+
+describe('invalid vectors', () => {
+  const rejects = async (p: Promise<unknown>, kind: string, name: string) => {
+    const err = await p.then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(err, name).toBeInstanceOf(EnvelopeError)
+    expect((err as EnvelopeError).kind, name).toBe(kind)
+  }
+
+  it('rejects every invalid key string', () => {
+    for (const s of vectors.invalid_key_strings) expect(() => parseKey(s), s).toThrow(EnvelopeError)
+  })
+
+  it('rejects every invalid meta envelope with the named error', async () => {
+    for (const v of vectors.invalid_meta) {
+      const ks = await derive(parseKey(v.key_string), '')
+      await rejects(openMeta(ks, fromHex(v.hex)), v.error, v.name)
+    }
+  })
+
+  it('rejects every invalid stream with the named error', async () => {
+    for (const v of vectors.invalid_streams) {
+      const ks = await derive(parseKey(v.key_string), '')
+      await rejects(decrypt(ks, fromHex(v.hex)), v.error, v.name)
+    }
+  })
+
+  it('rejects low-order X25519 points on both request sides', async () => {
+    const own = await importPrivateKey(fromHex(vectors.request.req_priv_hex))
+    for (const p of vectors.x25519_low_order_hex) {
+      await rejects(responderKeys(own, fromHex(p)), 'malformed', p)
+      await rejects(requesterKeys(own, fromHex(p)), 'malformed', p)
+    }
   })
 })
 

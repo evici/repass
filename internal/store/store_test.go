@@ -18,6 +18,8 @@ var (
 	t0   = time.Unix(1_800_000_000, 0)
 	ver  = []byte("verifier-0123456789abcdef0123456")
 	kver = []byte("key-verifier-0123456789abcdef012")
+	// pwMeta has the password flag (meta byte 1, bit 0) set, so wrong verifiers count.
+	pwMeta = []byte{1, 1, 'm'}
 )
 
 func openStore(t *testing.T) (*SQLite, string) {
@@ -132,9 +134,26 @@ func TestWrongKeyIsNotCountedAndDoesNotConsume(t *testing.T) {
 	}
 }
 
+// A secret without a password (meta flags bit 0 clear) has no password to get
+// wrong: a bad verifier is a wrong key, is not counted, and cannot burn it.
+func TestWrongVerifierWithoutPasswordIsNotCounted(t *testing.T) {
+	s, _ := openStore(t)
+	c := create(t, s, NewSecret{Meta: []byte{1, 0, 'c', 't'}})
+	for i := 0; i < 2*MaxFailedAttempts; i++ {
+		_, err := s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
+		wantErr(t, err, ErrWrongKey)
+	}
+	if st, err := s.Status(ctx, c.ID, c.StatusToken, t0); err != nil || st.State != "available" || st.FailedAttempts != 0 {
+		t.Fatalf("status = %+v, %v", st, err)
+	}
+	if _, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil {
+		t.Fatalf("correct open after wrong verifiers: %v", err)
+	}
+}
+
 func TestWrongPasswordDoesNotConsume(t *testing.T) {
 	s, _ := openStore(t)
-	c := create(t, s, NewSecret{Meta: []byte("ct"), OneTime: true})
+	c := create(t, s, NewSecret{Meta: pwMeta, OneTime: true})
 	for i := 0; i < MaxFailedAttempts-1; i++ {
 		_, err := s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
 		wantErr(t, err, ErrWrongPassword)
@@ -147,7 +166,7 @@ func TestWrongPasswordDoesNotConsume(t *testing.T) {
 // The 10th wrong password burns the secret, including its file.
 func TestWrongPasswordLimitBurns(t *testing.T) {
 	s, dir := openStore(t)
-	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 1})
+	c := create(t, s, NewSecret{Meta: pwMeta, HasFile: true, FileSize: 1})
 	upload(t, s, c, "x")
 	for i := 0; i < MaxFailedAttempts; i++ {
 		_, err := s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
@@ -381,7 +400,7 @@ func TestStatusAndBurn(t *testing.T) {
 // Wrong passwords are visible on the status page; wrong keys are not counted.
 func TestStatusCountsWrongPasswords(t *testing.T) {
 	s, _ := openStore(t)
-	c := create(t, s, NewSecret{Meta: []byte("m")})
+	c := create(t, s, NewSecret{Meta: pwMeta})
 	s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
 	s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
 	s.OpenSecret(ctx, c.ID, []byte("wrong key"), ver, t0)

@@ -57,7 +57,7 @@ func TestBurnEmitsEvenWhenFileCleanupFails(t *testing.T) {
 		t.Fatalf("burn events = %+v", got)
 	}
 
-	id, _ = f.create(t, nil)
+	id, _ = f.create(t, map[string]any{"meta": pwEnvelope(64)})
 	f.blockFiles(t, id)
 	for range store.MaxFailedAttempts {
 		code, out := f.open(t, id, keyVerifier) // the key verifier is not the verifier: a wrong password

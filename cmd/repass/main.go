@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/term"
 	"golang.org/x/text/unicode/norm"
@@ -522,10 +523,14 @@ func get(ctx context.Context, args []string, e *env) error {
 
 	switch {
 	case meta.K == "text" && meta.Text != nil:
-		return writeOut(*output, e.stdout, strings.NewReader(*meta.Text))
+		text := *meta.Text
+		if (*output == "" || *output == "-") && isTerminal(e.stdout) {
+			text = printable(text) // piped or saved output stays byte-exact
+		}
+		return writeOut(*output, e.stdout, strings.NewReader(text))
 	case meta.K == "file" && opened.DownloadToken != "":
 		if meta.Note != "" {
-			fmt.Fprintf(e.stderr, "Note: %s\n", meta.Note)
+			fmt.Fprintf(e.stderr, "Note: %s\n", printable(meta.Note))
 		}
 		res, err := do(ctx, e.client, "GET", secretPath+"/file", map[string]string{"Authorization": "Download " + opened.DownloadToken}, nil)
 		if err != nil {
@@ -556,12 +561,50 @@ func get(ctx context.Context, args []string, e *env) error {
 	return errors.New("the secret was opened but its contents aren't understood by this version")
 }
 
-// safeName returns name if it is a plain file name, else "".
+// safeName returns name if it is a plain, visible file name that is safe to
+// create on any OS, else "". The sender chooses it, so it must not be a path,
+// a dotfile (.npmrc, .envrc), a Windows device or stream name, or contain
+// control or formatting characters (terminal escapes, bidi overrides).
 func safeName(name string) string {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+	if name == "" || name[0] == '.' || strings.ContainsAny(name, `/\:<>"|?*`) ||
+		strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return ""
+	}
+	for _, c := range name {
+		if !unicode.IsPrint(c) && c != ' ' {
+			return ""
+		}
+	}
+	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	switch base {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
 		return ""
 	}
 	return name
+}
+
+// printable escapes control and formatting characters other than newline and
+// tab, so sender-chosen text can't drive the terminal (escape sequences, bidi
+// overrides).
+func printable(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		if unicode.IsPrint(c) || c == '\n' || c == '\t' {
+			b.WriteRune(c)
+		} else {
+			q := strconv.QuoteRune(c)
+			b.WriteString(q[1 : len(q)-1])
+		}
+	}
+	return b.String()
+}
+
+// isTerminal reports whether w is a terminal.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 // writeOut copies r to stdout (dest "" or "-") or to the file dest. A file is

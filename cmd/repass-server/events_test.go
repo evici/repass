@@ -70,7 +70,9 @@ func TestAuditLogHasOneLinePerEventAndNoRawValues(t *testing.T) {
 	del("/api/secrets/"+str(b, "id"), "X-Status-Token", str(b, "status_token"))
 	del("/api/secrets/"+str(b, "id"), "X-Status-Token", str(b, "status_token")) // already burned: no event
 
-	c := post("/api/secrets", secretBody(), ci...)
+	pw := secretBody() // password-protected (meta flags 1), so wrong verifiers count
+	pw["meta"] = b64.EncodeToString(append([]byte{1, 1}, make([]byte, 300)...))
+	c := post("/api/secrets", pw, ci...)
 	for range 10 {
 		s.do(t, "POST", "/api/secrets/"+str(c, "id")+"/open", wrong)
 	}

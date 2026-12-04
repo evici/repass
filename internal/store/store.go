@@ -385,6 +385,11 @@ func (s *SQLite) openSecret(ctx context.Context, id string, keyVerifier, verifie
 	}
 	o.ExpiresAt = time.UnixMilli(expires)
 	if subtle.ConstantTimeCompare(verifierHash, hash(verifier)) != 1 {
+		// Without a password (meta flags bit 0, SPEC D1) the verifier follows
+		// from the key alone, so a mismatch is a bad key: not counted (R6.2).
+		if len(o.Meta) < 2 || o.Meta[1]&1 == 0 {
+			return Opened{}, ErrWrongKey
+		}
 		burn := failed+1 >= MaxFailedAttempts
 		err := s.failAttempt(ctx, tx, id, burn)
 		switch {
