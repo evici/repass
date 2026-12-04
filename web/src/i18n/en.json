@@ -146,8 +146,10 @@
     "source": "repass on GitHub"
   },
   "theme": {
-    "dark": "Switch to dark theme",
-    "light": "Switch to light theme"
+    "label": "Theme",
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
   },
   "nav": {
     "share": "Share a secret",
