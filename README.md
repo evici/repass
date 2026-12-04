@@ -2,6 +2,8 @@
 
 repass is a self-hosted service for sharing secrets and files. The browser or the CLI encrypts everything (AES-256-GCM) before upload, and the key travels only in the link's `#fragment`, so the server stores ciphertext it can't decrypt.
 
+Demo: <https://pass.jarvis.lt>
+
 - Text and files up to 100 MB, one-time or readable until expiry (1 hour, 1 day, 1 week, or a custom expiry up to 30 days).
 - An optional extra password (Argon2id). After 10 wrong passwords the secret is burned.
 - An optional link/key split, so the link and the key can travel over different channels.
