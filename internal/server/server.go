@@ -7,13 +7,14 @@ import (
 	"strings"
 )
 
-// New returns the root handler. assets holds the built SPA (index.html at its root).
-func New(assets fs.FS) http.Handler {
+// New returns the root handler. assets holds the built SPA (index.html at its
+// root); api serves everything under /api/.
+func New(assets fs.FS, api http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok"))
 	})
-	mux.Handle("/api/", http.NotFoundHandler())
+	mux.Handle("/api/", api)
 	mux.Handle("/", spa(assets))
 	return mux
 }

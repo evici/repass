@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+)
 
 func env(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
@@ -39,5 +44,85 @@ func TestDashedFlagMapsToUnderscoreEnv(t *testing.T) {
 func TestInvalidEnvValueIsError(t *testing.T) {
 	if _, err := parseConfig(nil, env(map[string]string{"REPASS_PORT": "abc"})); err == nil {
 		t.Fatal("want error for REPASS_PORT=abc")
+	}
+}
+
+func TestT4Defaults(t *testing.T) {
+	cfg, err := parseConfig(nil, env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.dataDir != "data" || cfg.api.MaxTextBytes != 65536 || !cfg.api.AllowCustomExpiry || cfg.api.MaxExpiry != 30*24*time.Hour {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+}
+
+func TestMaxExpiryAcceptsDaysAndDurations(t *testing.T) {
+	for in, want := range map[string]time.Duration{"7d": 7 * 24 * time.Hour, "36h": 36 * time.Hour, "90m": 90 * time.Minute} {
+		cfg, err := parseConfig(nil, env(map[string]string{"REPASS_MAX_EXPIRY": in}))
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if cfg.api.MaxExpiry != want {
+			t.Fatalf("%s: MaxExpiry = %v, want %v", in, cfg.api.MaxExpiry, want)
+		}
+	}
+	// 213504d overflows int64 nanoseconds and would wrap to about 25 minutes.
+	for _, in := range []string{"x", "d", "-1d", "+7d", "0", "1.5d", "213504d", "300000d"} {
+		if _, err := parseConfig([]string{"--max-expiry", in}, env(nil)); err == nil {
+			t.Fatalf("%s: want error", in)
+		}
+	}
+}
+
+func TestBoolAndIntFlagsFromEnv(t *testing.T) {
+	cfg, err := parseConfig(nil, env(map[string]string{
+		"REPASS_ALLOW_CUSTOM_EXPIRY": "false",
+		"REPASS_MAX_TEXT_BYTES":      "1000",
+		"REPASS_DATA_DIR":            "/var/lib/repass",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.api.AllowCustomExpiry || cfg.api.MaxTextBytes != 1000 || cfg.dataDir != "/var/lib/repass" {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+}
+
+func TestMaxTextBytesMustFitSmallestBucket(t *testing.T) {
+	for _, v := range []string{"0", "-1", "255"} {
+		if _, err := parseConfig([]string{"--max-text-bytes", v}, env(nil)); err == nil {
+			t.Fatalf("max-text-bytes %s: want error", v)
+		}
+	}
+	if _, err := parseConfig([]string{"--max-text-bytes", "256"}, env(nil)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type countingSweeper struct{ n atomic.Int32 }
+
+func (s *countingSweeper) Sweep(context.Context, time.Time) ([]string, error) {
+	s.n.Add(1)
+	return nil, nil
+}
+
+func TestSweeperRunsUntilCancelled(t *testing.T) {
+	s := &countingSweeper{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { sweepEvery(ctx, s, time.Millisecond); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.n.Load() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("swept %d times in 5s", s.n.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("sweeper did not stop")
 	}
 }
