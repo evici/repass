@@ -16,7 +16,7 @@ var assets = fstest.MapFS{
 func get(t *testing.T, path string) (int, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	New(assets).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	New(assets, http.NotFoundHandler(), http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 	body, _ := io.ReadAll(rec.Result().Body)
 	return rec.Code, string(body)
 }
@@ -46,5 +46,20 @@ func TestSPAFallback(t *testing.T) {
 func TestUnknownAPIRouteIs404(t *testing.T) {
 	if code, body := get(t, "/api/nope"); code != http.StatusNotFound || body == "<html>index</html>" {
 		t.Fatalf("GET /api/nope = %d %q, want 404 without index", code, body)
+	}
+}
+
+func TestAPIAndAuthRoutesGoToTheirHandlers(t *testing.T) {
+	echo := func(name string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(name + ":" + r.URL.Path))
+		})
+	}
+	for path, want := range map[string]string{"/api/secrets": "api:/api/secrets", "/auth/logout": "auth:/auth/logout"} {
+		rec := httptest.NewRecorder()
+		New(assets, echo("api"), echo("auth")).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		if rec.Body.String() != want {
+			t.Fatalf("POST %s = %q", path, rec.Body.String())
+		}
 	}
 }
