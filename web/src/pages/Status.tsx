@@ -88,7 +88,7 @@ export function Status({ id }: { id: string }) {
   if (!status) {
     if (!error) return <p className="text-muted-foreground">{t('common.loading')}</p>
     return (
-      <div className="grid justify-items-start gap-4">
+      <div className="grid justify-items-start gap-6">
         <ErrorAlert message={error} />
         {refreshButton}
       </div>
@@ -118,7 +118,7 @@ export function Status({ id }: { id: string }) {
         <CardTitle>{t('status.title')}</CardTitle>
         <CardDescription>{t('status.description')}</CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-4">
+      <CardContent className="grid gap-6">
         <div>
           <p className="text-sm text-muted-foreground">{t('status.state')}</p>
           <p className="text-lg font-medium">{state}</p>
@@ -128,7 +128,7 @@ export function Status({ id }: { id: string }) {
             </p>
           )}
         </div>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
           {rows.map(([label, value]) => (
             <div key={label} className="contents">
               <dt className="text-muted-foreground">{label}</dt>

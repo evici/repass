@@ -28,7 +28,7 @@ export function Created({
           {t('created.expiresHint', { when })}
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-4">
+      <CardContent className="grid gap-6">
         <CopyField label={t('created.link')} value={split ? secretURL(secret.id) : secretURL(secret.id, secret.key)} />
         {split && (
           <>
@@ -36,7 +36,7 @@ export function Created({
             <p className="text-sm text-muted-foreground">{t('created.linkOnlyHint')}</p>
           </>
         )}
-        <div className="grid gap-2">
+        <div className="grid gap-3">
           <CopyField label={t('created.status')} value={statusURL(secret)} />
           <p className="text-sm text-muted-foreground">{t('created.statusHint')}</p>
         </div>

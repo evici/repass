@@ -79,3 +79,8 @@ test('R8.5: a one-time file is gone after it is opened', async ({ page, browser 
   await second.getByRole('button', { name: 'Reveal secret' }).click()
   await expect(second.getByText(/doesn't exist, was already viewed, or has expired/)).toBeVisible()
 })
+
+test('the file drop shows the size limit', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('Files up to 100 MB.')).toBeVisible()
+})

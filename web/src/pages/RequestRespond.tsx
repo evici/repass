@@ -102,7 +102,7 @@ export function RequestRespond({ id }: { id: string }) {
             <CardTitle>{t('respond.title')}</CardTitle>
             <CardDescription>{t('respond.description')}</CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-6">
+          <CardContent className="grid gap-8">
             {label && (
               <div className="grid gap-1">
                 <p className="text-sm text-muted-foreground">{t('respond.asked')}</p>
@@ -111,7 +111,7 @@ export function RequestRespond({ id }: { id: string }) {
                 </p>
               </div>
             )}
-            <div className="grid gap-2">
+            <div className="grid gap-3">
               <Label htmlFor="secret">{file ? t('create.note') : t('create.secret')}</Label>
               <Textarea
                 id="secret"
@@ -124,9 +124,12 @@ export function RequestRespond({ id }: { id: string }) {
                 autoComplete="off"
               />
               <FileDrop file={file} onChange={setFile} />
+              <p className="text-sm text-muted-foreground">
+                {t('create.fileLimit', { max: formatBytes(config.max_file_bytes, i18n.language) })}
+              </p>
             </div>
             {progress !== null && (
-              <div className="grid gap-2">
+              <div className="grid gap-3">
                 <Progress value={progress * 100} aria-label={t('create.uploadProgress')} />
                 <p className="text-sm text-muted-foreground">
                   {t('create.uploading', { percent: Math.floor(progress * 100) })}
@@ -139,7 +142,7 @@ export function RequestRespond({ id }: { id: string }) {
               </Alert>
             )}
           </CardContent>
-          <CardFooter>
+          <CardFooter className="justify-end">
             <Button type="submit" disabled={busy}>
               {busy ? t('create.working') : t('respond.submit')}
             </Button>

@@ -23,7 +23,7 @@ export function CopyField({ label, value, multiline = false }: { label: string; 
     }
   }
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-3">
       <Label htmlFor={id}>{label}</Label>
       <div className="flex items-start gap-2">
         {multiline ? (

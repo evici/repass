@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type AuthState, getConfig, logout } from '@/api'
+import { Button, buttonVariants } from '@/components/ui/button'
 
 /** Log in / log out, shown when the server has OIDC login. */
 export function AuthBar() {
@@ -17,7 +18,7 @@ export function AuthBar() {
   if (!auth?.login) return null
   if (!auth.user) {
     return (
-      <a href="/auth/login" className="underline-offset-4 hover:underline">
+      <a href="/auth/login" className={buttonVariants({ variant: 'link' })}>
         {t('auth.login')}
       </a>
     )
@@ -25,13 +26,9 @@ export function AuthBar() {
   return (
     <span className="flex items-center gap-2 text-muted-foreground">
       {t('auth.signedInAs', { user: auth.user })}
-      <button
-        type="button"
-        className="text-foreground underline-offset-4 hover:underline"
-        onClick={() => logout().finally(() => location.reload())}
-      >
+      <Button variant="link" onClick={() => logout().finally(() => location.reload())}>
         {t('auth.logout')}
-      </button>
+      </Button>
     </span>
   )
 }

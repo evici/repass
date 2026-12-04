@@ -37,7 +37,7 @@ export function FileDrop({ file, onChange }: { file?: File; onChange: (file?: Fi
     )
   }
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-3">
       <label
         htmlFor="file"
         onDragOver={(e) => {
@@ -47,7 +47,7 @@ export function FileDrop({ file, onChange }: { file?: File; onChange: (file?: Fi
         onDragLeave={() => setOver(false)}
         onDrop={drop}
         className={cn(
-          'flex cursor-pointer flex-col items-center gap-1 rounded-md border border-dashed px-3 py-6 text-sm text-muted-foreground transition-colors hover:bg-muted/50 has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50',
+          'flex cursor-pointer flex-col items-center gap-1 rounded-md border border-dashed px-3 py-6 text-sm text-muted-foreground transition-colors hover:bg-muted/50 has-[:focus-visible]:border-ring has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring/50',
           over && 'border-primary bg-muted',
         )}
       >

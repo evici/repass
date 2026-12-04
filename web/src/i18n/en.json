@@ -36,6 +36,7 @@
     "tooLong": "This secret is too long.",
     "customRange": "Choose between {{min}} and {{max}}.",
     "dropFile": "Or drop a file here, or click to choose one",
+    "fileLimit": "Files up to {{max}}.",
     "oneFileOnly": "Share one file at a time. Zip several files or a folder first.",
     "removeFile": "Remove",
     "note": "Note (optional)",
@@ -140,6 +141,13 @@
     "invalidTitle": "Status not available",
     "invalid": "This status link isn't valid, or the secret was removed a day after it expired.",
     "burnedRefreshFailed": "The burn request went through, but this page couldn't load the new state. Refresh to check."
+  },
+  "footer": {
+    "source": "repass on GitHub"
+  },
+  "theme": {
+    "dark": "Switch to dark theme",
+    "light": "Switch to light theme"
   },
   "nav": {
     "share": "Share a secret",

@@ -117,3 +117,20 @@ test('R10.5: a burned request no longer accepts answers', async ({ page, browser
   await sendAnswer(responder)
   await expect(responder.getByText("This request doesn't exist, was burned, or has expired.")).toBeVisible()
 })
+
+test('the request expiry menu announces its value and changes it', async ({ page }) => {
+  await page.goto('/r/new')
+  await page.getByRole('button', { name: 'Expires after 1 day' }).click()
+  await expect(page.getByRole('menu')).toHaveAccessibleName(/./)
+  await page.getByRole('menuitemradio', { name: '1 hour' }).click()
+  await expect(page.getByRole('button', { name: 'Expires after 1 hour' })).toBeVisible()
+  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/requests'))
+  await page.getByRole('button', { name: 'Create request' }).click()
+  expect((await posted).postDataJSON().expires_in).toBe(3600)
+})
+
+test('the respond page shows the file size limit', async ({ page, browser }) => {
+  const { respondLink } = await createRequest(page)
+  const responder = await visit(browser, respondLink, [])
+  await expect(responder.getByText('Files up to 100 MB.')).toBeVisible()
+})

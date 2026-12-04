@@ -3,12 +3,9 @@ import { createRoot } from 'react-dom/client'
 import i18n from './i18n'
 import './index.css'
 import App from './App.tsx'
+import { applyTheme } from './lib/theme'
 
-// Follow the OS colour scheme (shadcn's dark variant keys off the .dark class).
-const dark = matchMedia('(prefers-color-scheme: dark)')
-const applyTheme = () => document.documentElement.classList.toggle('dark', dark.matches)
 applyTheme()
-dark.addEventListener('change', applyTheme)
 
 document.title = i18n.t('app.name')
 
