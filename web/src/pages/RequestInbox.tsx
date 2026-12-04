@@ -6,7 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { type Bytes, EnvelopeError, fromB64, importPrivateKey } from '@/crypto/envelope'
-import { BadLinkError, openAnswer, openRequestLabel } from '@/requests'
+import { BadAnswerError, BadLinkError, openAnswer, openRequestLabel } from '@/requests'
 import { type Revealed, UndecryptableError } from '@/secrets'
 import { FileCard } from './Reveal'
 
@@ -91,6 +91,7 @@ export function RequestInbox({ id }: { id: string }) {
       }
     } catch (err) {
       if (err instanceof UndecryptableError) setError(t('inbox.undecryptable'))
+      else if (err instanceof BadAnswerError) setError(t('inbox.badAnswer'))
       else if (kind === 'open' && err instanceof ApiError && err.code === 'not_found') await load()
       else fail(err)
     } finally {

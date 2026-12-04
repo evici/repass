@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import vectors from '../../../testdata/vectors/envelope.json'
 import {
   argon2Local,
@@ -59,8 +59,24 @@ function source(data: Bytes, piece = 7777): ReadableStream<Bytes> {
   })
 }
 
-const encrypt = (keys: Awaited<ReturnType<typeof derive>>, data: Bytes, prefix?: Bytes) =>
-  collect(source(data).pipeThrough(encryptStream(keys, prefix)))
+const encrypt = (keys: Awaited<ReturnType<typeof derive>>, data: Bytes) =>
+  collect(source(data).pipeThrough(encryptStream(keys)))
+
+/** Runs f with crypto.getRandomValues returning bytes once, to reproduce a vector's fixed nonce. */
+async function withRandom<T>(bytes: Bytes, f: () => Promise<T>): Promise<T> {
+  const spy = vi.spyOn(crypto, 'getRandomValues').mockImplementationOnce((a: ArrayBufferView<ArrayBuffer>) => {
+    expect((a as Uint8Array).length).toBe(bytes.length)
+    ;(a as Uint8Array).set(bytes)
+    return a
+  })
+  try {
+    const out = await f()
+    expect(spy).toHaveBeenCalledTimes(1)
+    return out
+  } finally {
+    spy.mockRestore()
+  }
+}
 const decrypt = (keys: Awaited<ReturnType<typeof derive>>, ct: Bytes, piece?: number) =>
   collect(source(ct, piece).pipeThrough(decryptStream(keys)))
 
@@ -88,7 +104,7 @@ describe('vectors', () => {
   it('seals and opens every meta vector', async () => {
     for (const v of vectors.meta) {
       const ks = await derive(parseKey(v.key_string), v.password)
-      const env = await sealMeta(ks, utf8(v.plaintext), fromHex(v.nonce_hex))
+      const env = await withRandom(fromHex(v.nonce_hex), () => sealMeta(ks, utf8(v.plaintext)))
       expect(toHex(env)).toBe(v.envelope_hex)
       expect(text(await openMeta(ks, fromHex(v.envelope_hex)))).toBe(v.plaintext)
     }
@@ -97,7 +113,7 @@ describe('vectors', () => {
   it('encrypts and decrypts every stream vector', async () => {
     for (const v of vectors.streams) {
       const ks = await derive(parseKey(v.key_string), v.password)
-      const ct = await encrypt(ks, pattern(v.size), fromHex(v.nonce_prefix_hex))
+      const ct = await withRandom(fromHex(v.nonce_prefix_hex), () => encrypt(ks, pattern(v.size)))
       expect(await sha256(ct), `size ${v.size}`).toBe(v.ciphertext_sha256_hex)
       if (v.ciphertext_hex) expect(toHex(ct)).toBe(v.ciphertext_hex)
       expect(await decrypt(ks, ct)).toEqual(pattern(v.size))
@@ -118,13 +134,35 @@ describe('vectors', () => {
       expect(toHex(ks.file)).toBe(r.file_key_hex)
       expect(toHex(ks.verifier)).toBe(r.verifier_hex)
       expect(toHex(ks.keyVerifier)).toBe(r.key_verifier_hex)
-      expect(toHex(await sealMeta(ks, utf8(r.plaintext), fromHex(r.nonce_hex)))).toBe(r.envelope_hex)
+      expect(toHex(await withRandom(fromHex(r.nonce_hex), () => sealMeta(ks, utf8(r.plaintext))))).toBe(r.envelope_hex)
     }
     const lk = await labelKey(fromHex(r.req_pub_hex))
     expect(toHex(lk.meta)).toBe(r.label.meta_key_hex)
-    expect(toHex(await sealLabel(lk, utf8(r.label.plaintext), fromHex(r.label.nonce_hex)))).toBe(r.label.envelope_hex)
+    expect(toHex(await withRandom(fromHex(r.label.nonce_hex), () => sealLabel(lk, utf8(r.label.plaintext))))).toBe(
+      r.label.envelope_hex,
+    )
     expect(text(await openLabel(lk, fromHex(r.label.envelope_hex)))).toBe(r.label.plaintext)
     expect(toHex(await respondProof(fromHex(r.req_pub_hex)))).toBe(r.respond_proof_hex)
+  })
+})
+
+describe('request key checks', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('rejects a request public key that is not 32 bytes', async () => {
+    for (const n of [0, 31, 33]) {
+      await expect(respondProof(new Uint8Array(n)), `${n}`).rejects.toThrow(EnvelopeError)
+      await expect(labelKey(new Uint8Array(n)), `${n}`).rejects.toThrow(EnvelopeError)
+    }
+  })
+
+  it('refuses a private key export in an unexpected PKCS#8 form', async () => {
+    const real = crypto.subtle.exportKey.bind(crypto.subtle)
+    vi.spyOn(crypto.subtle, 'exportKey').mockImplementation(async (format: string, key: CryptoKey) => {
+      const out = (await real(format as 'pkcs8', key)) as ArrayBuffer
+      return format === 'pkcs8' ? new Uint8Array([...new Uint8Array(out), 0x81, 0x21, 0x00]).buffer : out
+    })
+    await expect(generateRequestKeyPair()).rejects.toThrow()
   })
 })
 

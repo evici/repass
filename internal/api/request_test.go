@@ -62,10 +62,11 @@ func (f *fixture) newRequest(t *testing.T, label string, over map[string]any) re
 		t.Fatal(err)
 	}
 	pub := priv.PublicKey().Bytes()
-	proof := env.RespondProof(pub)
+	proof, _ := env.RespondProof(pub)
 	body := map[string]any{"expires_in": 3600, "respond_proof": b64e.EncodeToString(proof[:])}
 	if label != "" {
-		sealed, err := env.NewLabelKey(pub).Seal(rand.Reader, []byte(label))
+		lk, _ := env.NewLabelKey(pub)
+		sealed, err := lk.Seal(rand.Reader, []byte(label))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +177,8 @@ func TestRequestRoundTrip(t *testing.T) {
 		t.Fatalf("info = %v", info)
 	}
 	sealed, _ := b64e.DecodeString(info["label"].(string))
-	if got, err := env.NewLabelKey(r.pub()).Open(sealed); err != nil || string(got) != "staging DB password" {
+	lk, _ := env.NewLabelKey(r.pub())
+	if got, err := lk.Open(sealed); err != nil || string(got) != "staging DB password" {
 		t.Fatalf("label = %q, %v", got, err)
 	}
 	if st := f.requestStatus(t, r); st["state"] != "open" || st["eph_pub"] != nil || st["answered_at"] != nil {
@@ -438,7 +440,7 @@ func TestCreateRequestValidation(t *testing.T) {
 	}
 	for _, c := range cases {
 		priv, _ := ecdh.X25519().GenerateKey(rand.Reader)
-		proof := env.RespondProof(priv.PublicKey().Bytes())
+		proof, _ := env.RespondProof(priv.PublicKey().Bytes())
 		body := map[string]any{"expires_in": 3600, "respond_proof": b64e.EncodeToString(proof[:])}
 		for k, v := range c.over {
 			if v == nil {

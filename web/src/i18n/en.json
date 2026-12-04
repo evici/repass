@@ -190,6 +190,7 @@
     "answerTitle": "Answer",
     "answerConsumed": "The answer has been deleted from the server. Copy it now; it won't be shown again.",
     "undecryptable": "The answer was opened but couldn't be decrypted, so it may now be deleted. Ask the sender to answer a new request.",
+    "badAnswer": "This answer can't be decrypted, so it wasn't opened. Burn this request and send a new one.",
     "burn": "Burn request",
     "burnConfirm": "Burn this request now? Its links stop working, any answer is deleted, and this can't be undone.",
     "invalidTitle": "Inbox not available",

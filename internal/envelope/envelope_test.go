@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -222,7 +223,8 @@ func TestRequestKeysAgree(t *testing.T) {
 
 func TestLabelKey(t *testing.T) {
 	req, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	env, err := NewLabelKey(req.PublicKey().Bytes()).Seal(rand.Reader, []byte("db password"))
+	lk, _ := NewLabelKey(req.PublicKey().Bytes())
+	env, err := lk.Seal(rand.Reader, []byte("db password"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,10 +232,11 @@ func TestLabelKey(t *testing.T) {
 		t.Fatal("label stored in clear")
 	}
 	other, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	if _, err := NewLabelKey(other.PublicKey().Bytes()).Open(env); err == nil {
+	wrong, _ := NewLabelKey(other.PublicKey().Bytes())
+	if _, err := wrong.Open(env); err == nil {
 		t.Fatal("label opened with another public key")
 	}
-	if got, err := NewLabelKey(req.PublicKey().Bytes()).Open(env); err != nil || string(got) != "db password" {
+	if got, err := lk.Open(env); err != nil || string(got) != "db password" {
 		t.Fatalf("Open = %q, %v", got, err)
 	}
 }
@@ -335,11 +338,18 @@ func TestKeyVerifier(t *testing.T) {
 func TestRespondProof(t *testing.T) {
 	req, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	other, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	p := RespondProof(req.PublicKey().Bytes())
-	if p != RespondProof(req.PublicKey().Bytes()) || p == RespondProof(other.PublicKey().Bytes()) {
+	proof := func(pub []byte) [32]byte {
+		p, err := RespondProof(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := proof(req.PublicKey().Bytes())
+	if p != proof(req.PublicKey().Bytes()) || p == proof(other.PublicKey().Bytes()) {
 		t.Fatal("respond proof not a function of req_pub")
 	}
-	if p == NewLabelKey(req.PublicKey().Bytes()).ks.meta {
+	if lk, _ := NewLabelKey(req.PublicKey().Bytes()); p == lk.ks.meta {
 		t.Fatal("respond proof equals label key")
 	}
 }
@@ -374,5 +384,18 @@ func TestDeriveNormalisesPassword(t *testing.T) {
 	}
 	if nfc != nfd {
 		t.Fatal("NFD and NFC forms of the same password derive different keys")
+	}
+}
+
+// The request primitives take req_pub from a link; anything but 32 bytes is
+// malformed rather than a predictable proof or label key.
+func TestRequestPrimitivesRejectBadReqPub(t *testing.T) {
+	for _, n := range []int{0, 31, 33} {
+		if _, err := RespondProof(make([]byte, n)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("RespondProof(%d bytes) = %v", n, err)
+		}
+		if _, err := NewLabelKey(make([]byte, n)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("NewLabelKey(%d bytes) = %v", n, err)
+		}
 	}
 }

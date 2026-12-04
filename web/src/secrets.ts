@@ -145,6 +145,7 @@ export async function decryptOpened(id: string, ks: Keys, res: api.OpenedSecret)
   } catch {
     throw new UndecryptableError()
   }
+  if (typeof meta !== 'object' || meta === null) throw new UndecryptableError()
   if (meta.k === 'text' && typeof meta.text === 'string') return { kind: 'text', text: meta.text, oneTime: res.one_time }
   if (isFileMeta(meta) && res.download_token) {
     const { name, type, size, note } = meta
