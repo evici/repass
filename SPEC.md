@@ -78,6 +78,17 @@ All binary values are base64url without padding when carried in JSON or URLs.
 - Request, requester inbox link: `/r/<id>/inbox#<req_priv>.<manage_token>`
 - `req_pub` and `req_priv` are the raw 32-byte X25519 keys. WebCrypto cannot import a raw private key, so the browser imports it as PKCS#8: the fixed prefix `302e020100300506032b656e04220420` followed by the 32 bytes.
 
+**Security properties and limits**
+- The web client is served by the server. A malicious or compromised server can serve JavaScript that sends K or the plaintext elsewhere; web users trust the operator for this. The CLI doesn't depend on server code.
+- The 10-wrong-password burn (R5.2) caps online guessing only while the server is honest. Anyone with K and the server's data (the operator, a database thief) can guess passwords offline at Argon2id cost, so use a strong password when the server isn't trusted.
+- The server sees what isn't encrypted: a file's exact ciphertext size (and so its plaintext size, to within the chunk-tag arithmetic), the password flag, text vs file, timing, and client IPs. Padding hides only the text and file-name lengths.
+- Secret requests:
+  - Answers aren't authenticated. Anyone with the responder link can answer first, or replace an answer whose file upload hasn't finished.
+  - `req_pub` is secret in practice, despite its name: it gates reading the label and answering. Never log or display it.
+  - There is no forward secrecy for the requester: `req_priv` is in the inbox link for the request's lifetime.
+  - Both sides reject an all-zero X25519 shared secret (low-order points). The salt is the raw transmitted bytes of both public keys. `req_pub` must be exactly 32 bytes.
+- Passwords are NFC-normalised before UTF-8 encoding, and an empty password is not allowed with the password flag set.
+
 ## HTTP API v1
 
 All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.

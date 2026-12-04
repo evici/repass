@@ -22,6 +22,8 @@ docker run -d -p 8080:8080 -v repass-data:/data \
 
 The image is distroless, runs as `nonroot` (uid 65532), and keeps all state in the `/data` volume. If you bind-mount a host directory instead of a named volume, make it writable by uid 65532.
 
+On SIGTERM the server stops accepting connections and gives in-flight requests up to 25 seconds to finish. `docker stop` waits only 10 seconds by default, so run the container with `--stop-timeout 30` to let large uploads finish.
+
 ### Binaries
 
 Release archives contain `repass-server` and the `repass` CLI for Linux, macOS, and Windows on amd64 and arm64.
@@ -107,6 +109,10 @@ Pick one:
 
 The webhook and email queues live in memory: deliveries still pending when the server stops are lost.
 
+## Security model
+
+The server never sees the key, so it can't read secrets, but you still trust it in two ways. It serves the web app, so a compromised server could serve code that leaks secrets; the CLI avoids this. And the 10-wrong-password limit holds only while the server is honest: whoever holds both the link and the server's data can guess passwords offline. The server also sees file sizes, whether a secret has a password, and client IPs. See "Security properties and limits" in [SPEC.md](SPEC.md).
+
 ## Limits
 
 - **Single instance only.** State is in SQLite and on local disk. Don't run two servers on the same data directory or behind one load balancer.
@@ -127,7 +133,7 @@ repass get LINK --key KEY -o out.pdf
 
 Links made by the CLI open in the browser and the other way round.
 
-On Windows the CLI can't prompt for a password yet (the prompt reads `/dev/tty`), so `--password` and opening password-protected links work only on Linux and macOS.
+On Windows, password prompts need a console: Command Prompt, PowerShell, or Windows Terminal. In Git Bash's mintty, run the CLI through `winpty` (`winpty repass get …`).
 
 ## License
 
