@@ -2,6 +2,7 @@
 
 export interface Config {
   max_text_bytes: number
+  max_file_bytes: number
   expiry_presets: number[]
   allow_custom_expiry: boolean
   min_expiry: number
@@ -14,6 +15,7 @@ export interface CreateSecretRequest {
   meta: string
   verifier: string
   key_verifier: string
+  file_size?: number // ciphertext stream bytes, for a file secret
 }
 
 export interface OpenedSecret {
@@ -46,26 +48,36 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+/** Sends a request; a Uint8Array body goes as raw bytes, anything else as JSON. */
+async function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  const raw = body instanceof Uint8Array
   let res: Response
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers:
+        body === undefined ? headers : { ...headers, 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
+      body: body === undefined ? undefined : raw ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body),
     })
   } catch {
     throw new ApiError(0, 'network')
   }
-  const data = res.status === 204 ? {} : await res.json().catch(() => ({}))
-  if (!res.ok) throw new ApiError(res.status, typeof data.error === 'string' ? data.error : 'generic')
-  return data as T
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new ApiError(res.status, typeof data.error === 'string' ? data.error : 'generic')
+  }
+  return res
+}
+
+async function call<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  const res = await send(method, path, body, headers)
+  return (res.status === 204 ? {} : await res.json().catch(() => ({}))) as T
 }
 
 export const getConfig = () => call<Config>('GET', '/api/config')
 
 export const createSecret = (req: CreateSecretRequest) =>
-  call<{ id: string; status_token: string }>('POST', '/api/secrets', req)
+  call<{ id: string; status_token: string; upload_token?: string }>('POST', '/api/secrets', req)
 
 export const openSecret = (id: string, verifiers: { key_verifier: string; verifier: string }) =>
   call<OpenedSecret>('POST', `/api/secrets/${encodeURIComponent(id)}/open`, verifiers)
@@ -76,3 +88,18 @@ export const secretStatus = (id: string, statusToken: string) =>
 
 export const burnSecret = (id: string, statusToken: string) =>
   call<object>('DELETE', `/api/secrets/${encodeURIComponent(id)}`, undefined, { 'X-Status-Token': statusToken })
+
+const secretPath = (id: string) => `/api/secrets/${encodeURIComponent(id)}`
+
+export const uploadPart = (id: string, uploadToken: string, part: number, body: Uint8Array) =>
+  call<object>('PUT', `${secretPath(id)}/file/${part}`, body, { Authorization: `Upload ${uploadToken}` })
+
+export const completeUpload = (id: string, uploadToken: string) =>
+  call<object>('POST', `${secretPath(id)}/file/complete`, undefined, { Authorization: `Upload ${uploadToken}` })
+
+/** The encrypted file as a byte stream. */
+export async function fileStream(id: string, downloadToken: string): Promise<ReadableStream<Uint8Array<ArrayBuffer>>> {
+  const res = await send('GET', `${secretPath(id)}/file`, undefined, { Authorization: `Download ${downloadToken}` })
+  if (!res.body) throw new ApiError(res.status, 'generic')
+  return res.body
+}

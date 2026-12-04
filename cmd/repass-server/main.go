@@ -77,6 +77,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fset.StringVar(&cfg.publicURL, "public-url", "", "external base URL, e.g. https://secrets.example.com")
 	fset.StringVar(&cfg.dataDir, "data-dir", "data", "directory for the database and encrypted files")
 	fset.IntVar(&cfg.api.MaxTextBytes, "max-text-bytes", 65536, "largest accepted text envelope, in bytes")
+	fset.Int64Var(&cfg.api.MaxFileBytes, "max-file-bytes", 100<<20, "largest accepted file, in bytes")
 	fset.BoolVar(&cfg.api.AllowCustomExpiry, "allow-custom-expiry", true, "accept expiry values other than the presets")
 	fset.Var(duration{&cfg.api.MaxExpiry}, "max-expiry", "longest custom expiry, e.g. 30d or 12h")
 	if err := fset.Parse(args); err != nil {
@@ -98,6 +99,9 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	})
 	if err == nil && cfg.api.MaxTextBytes < minTextBytes {
 		err = fmt.Errorf("max-text-bytes must be at least %d", minTextBytes)
+	}
+	if err == nil && cfg.api.MaxFileBytes < 0 {
+		err = errors.New("max-file-bytes must not be negative")
 	}
 	return cfg, err
 }
@@ -147,8 +151,7 @@ func main() {
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		// Bounds slow request bodies. T7 file parts may need a per-handler
-		// deadline (http.ResponseController) instead.
+		// Bounds slow request bodies; file part uploads extend it per request.
 		ReadTimeout: time.Minute,
 		IdleTimeout: 2 * time.Minute,
 	}

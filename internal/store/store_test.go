@@ -479,3 +479,39 @@ func TestMigrationBackfillsBurnReason(t *testing.T) {
 		}
 	}
 }
+
+// Upload locks are dropped once no call holds them, so calls for unknown,
+// rejected, or abandoned uploads don't accumulate in memory.
+func TestUploadLocksDoNotLeak(t *testing.T) {
+	s, _ := openStore(t)
+	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 6})
+	wantErr(t, s.AppendPart(ctx, "unknown", "x", 0, strings.NewReader("abc"), t0), ErrNotFound)
+	wantErr(t, s.CompleteUpload(ctx, "unknown", "x", t0), ErrNotFound)
+	wantErr(t, s.AppendPart(ctx, c.ID, "bogus", 0, strings.NewReader("abc"), t0), ErrNotFound)
+	if err := s.AppendPart(ctx, c.ID, c.UploadToken, 0, strings.NewReader("abc"), t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(s.uploads); n != 0 {
+		t.Fatalf("%d upload locks left", n)
+	}
+}
+
+// Completing again with the same token succeeds, so a client whose complete
+// response was lost can retry. Other tokens, and burned secrets, still fail.
+func TestCompleteUploadIsIdempotent(t *testing.T) {
+	s, _ := openStore(t)
+	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 3})
+	upload(t, s, c, "abc")
+	if err := s.CompleteUpload(ctx, c.ID, c.UploadToken, t0); err != nil {
+		t.Fatalf("second complete: %v", err)
+	}
+	wantErr(t, s.CompleteUpload(ctx, c.ID, "bogus", t0), ErrNotFound)
+	wantErr(t, s.AppendPart(ctx, c.ID, c.UploadToken, 1, strings.NewReader("x"), t0), ErrNotFound)
+	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, s.CompleteUpload(ctx, c.ID, c.UploadToken, t0), ErrNotFound)
+}

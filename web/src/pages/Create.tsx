@@ -9,8 +9,11 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { FileDrop } from '@/components/FileDrop'
 import { SecretInput } from '@/components/SecretInput'
-import { type CreatedSecret, createTextSecret, textFits } from '@/secrets'
+import { Progress } from '@/components/ui/progress'
+import { formatBytes } from '@/lib/format'
+import { type CreatedSecret, createSecret, metaFits } from '@/secrets'
 import { Created } from './Created'
 
 const DEFAULT_EXPIRY = 86400
@@ -26,10 +29,12 @@ function errorKey(err: unknown) {
 }
 
 export function Create() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [config, setConfig] = useState<Config | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [text, setText] = useState('')
+  const [file, setFile] = useState<File>()
+  const [progress, setProgress] = useState<number | null>(null) // upload fraction while a file is sent
   const [expiry, setExpiry] = useState(String(DEFAULT_EXPIRY))
   const [customAmount, setCustomAmount] = useState('2')
   const [customUnit, setCustomUnit] = useState<Unit>(86400)
@@ -53,6 +58,7 @@ export function Create() {
         onAnother={() => {
           setCreated(null)
           setText('')
+          setFile(undefined)
           setPassword('')
         }}
       />
@@ -78,20 +84,28 @@ export function Create() {
     e.preventDefault()
     if (busy) return
     setError('')
-    if (text === '') return setError(t('create.empty'))
-    if (!textFits(text, config.max_text_bytes)) return setError(t('create.tooLong'))
+    if (text === '' && !file) return setError(t('create.empty'))
+    if (file && file.size > config.max_file_bytes) {
+      return setError(t('create.fileTooLarge', { max: formatBytes(config.max_file_bytes, i18n.language) }))
+    }
+    if (!metaFits(text, file, config.max_text_bytes)) return setError(t(file ? 'create.noteTooLong' : 'create.tooLong'))
     const expiresIn = expiry === 'custom' ? Math.round(Number(customAmount) * customUnit) : Number(expiry)
     if (expiry === 'custom' && !(expiresIn >= config.min_expiry && expiresIn <= config.max_expiry)) {
       return setError(t('create.customRange', { min: fmt(config.min_expiry), max: fmt(config.max_expiry) }))
     }
     setBusy(true)
     try {
-      const secret = await createTextSecret({ text, password, expiresIn, oneTime })
+      const secret = await createSecret({ text, file, password, expiresIn, oneTime, onProgress: setProgress })
       setCreated({ secret, split, oneTime, expiresAt: Date.now() + expiresIn * 1000 })
     } catch (err) {
-      setError(t(errorKey(err)))
+      if (file && err instanceof ApiError && err.code === 'too_large') {
+        setError(t('create.fileTooLarge', { max: formatBytes(config.max_file_bytes, i18n.language) }))
+      } else {
+        setError(t(errorKey(err)))
+      }
     } finally {
       setBusy(false)
+      setProgress(null)
     }
   }
 
@@ -112,17 +126,18 @@ export function Create() {
           </CardHeader>
           <CardContent className="grid gap-6">
             <div className="grid gap-2">
-              <Label htmlFor="secret">{t('create.secret')}</Label>
+              <Label htmlFor="secret">{file ? t('create.note') : t('create.secret')}</Label>
               <Textarea
                 id="secret"
                 autoFocus
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder={t('create.secretPlaceholder')}
+                placeholder={file ? t('create.notePlaceholder') : t('create.secretPlaceholder')}
                 className="min-h-36 font-mono"
                 spellCheck={false}
                 autoComplete="off"
               />
+              <FileDrop file={file} onChange={setFile} />
             </div>
 
             <div className="grid gap-2">
@@ -192,6 +207,15 @@ export function Create() {
               </div>
               <p className="text-sm text-muted-foreground">{t('create.splitHint')}</p>
             </div>
+
+            {progress !== null && (
+              <div className="grid gap-2">
+                <Progress value={progress * 100} aria-label={t('create.uploadProgress')} />
+                <p className="text-sm text-muted-foreground">
+                  {t('create.uploading', { percent: Math.floor(progress * 100) })}
+                </p>
+              </div>
+            )}
 
             {error && (
               <Alert variant="destructive">

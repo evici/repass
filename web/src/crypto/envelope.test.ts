@@ -23,6 +23,7 @@ import {
   responderKeys,
   sealLabel,
   sealMeta,
+  streamSize,
   toHex,
 } from './envelope'
 
@@ -301,5 +302,16 @@ describe('encryptFile', () => {
     const ct = await collect(encryptFile(ks, file))
     expect(file.stream).toHaveBeenCalledOnce()
     expect(await decrypt(ks, ct)).toEqual(data)
+  })
+})
+
+// SPEC file stream: header 8, one 16-byte tag per chunk, at least one chunk.
+describe('streamSize', () => {
+  it('matches the Go StreamSize values', () => {
+    expect(streamSize(0)).toBe(24)
+    expect(streamSize(1)).toBe(25)
+    expect(streamSize(CHUNK_SIZE)).toBe(8 + CHUNK_SIZE + 16)
+    expect(streamSize(CHUNK_SIZE + 1)).toBe(8 + CHUNK_SIZE + 1 + 32)
+    expect(streamSize(100 * 2 ** 20)).toBe(8 + 100 * 2 ** 20 + 1600 * 16)
   })
 })

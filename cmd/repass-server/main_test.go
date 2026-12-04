@@ -126,3 +126,17 @@ func TestSweeperRunsUntilCancelled(t *testing.T) {
 		t.Fatal("sweeper did not stop")
 	}
 }
+
+func TestMaxFileBytes(t *testing.T) {
+	cfg, err := parseConfig(nil, env(nil))
+	if err != nil || cfg.api.MaxFileBytes != 100<<20 {
+		t.Fatalf("default max-file-bytes = %d, %v", cfg.api.MaxFileBytes, err)
+	}
+	cfg, err = parseConfig(nil, env(map[string]string{"REPASS_MAX_FILE_BYTES": "5000000000"}))
+	if err != nil || cfg.api.MaxFileBytes != 5_000_000_000 {
+		t.Fatalf("env max-file-bytes = %d, %v", cfg.api.MaxFileBytes, err)
+	}
+	if _, err := parseConfig([]string{"--max-file-bytes", "-1"}, env(nil)); err == nil {
+		t.Fatal("negative max-file-bytes: want error")
+	}
+}

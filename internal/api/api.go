@@ -10,8 +10,11 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	env "repass/internal/envelope"
 	"repass/internal/store"
 )
 
@@ -21,10 +24,14 @@ type Store interface {
 	OpenSecret(ctx context.Context, id string, keyVerifier, verifier []byte, now time.Time) (store.Opened, error)
 	Status(ctx context.Context, id, statusToken string, now time.Time) (store.Status, error)
 	Burn(ctx context.Context, id, statusToken string, now time.Time) error
+	AppendPart(ctx context.Context, id, token string, part int, r io.Reader, now time.Time) error
+	CompleteUpload(ctx context.Context, id, token string, now time.Time) error
+	ReadFile(ctx context.Context, id, token string, w io.Writer, now time.Time) error
 }
 
 type Config struct {
-	MaxTextBytes      int // largest accepted padded meta plaintext (envelope minus metaOverhead)
+	MaxTextBytes      int   // largest accepted padded meta plaintext (envelope minus metaOverhead)
+	MaxFileBytes      int64 // largest accepted file plaintext
 	AllowCustomExpiry bool
 	MaxExpiry         time.Duration // upper bound for custom expiry
 }
@@ -35,6 +42,11 @@ const (
 	metaOverhead = 2 + 12 + 16 // version, flags, nonce, GCM tag
 	maxMetaFlags = 0x01        // password
 	verifierSize = 32
+
+	// maxPartBytes bounds one upload part: 64 sealed chunks plus the stream header.
+	maxPartBytes = 64*(env.ChunkSize+16) + 8
+	// partReadTimeout replaces the server's whole-request read timeout for a part body.
+	partReadTimeout = 5 * time.Minute
 )
 
 var presets = []int64{3600, 86400, 604800}
@@ -56,6 +68,9 @@ func New(st Store, cfg Config, now func() time.Time) http.Handler {
 	mux.HandleFunc("POST /api/secrets/{id}/open", a.openSecret)
 	mux.HandleFunc("GET /api/secrets/{id}/status", a.secretStatus)
 	mux.HandleFunc("DELETE /api/secrets/{id}", a.burnSecret)
+	mux.HandleFunc("PUT /api/secrets/{id}/file/{part}", a.uploadPart)
+	mux.HandleFunc("POST /api/secrets/{id}/file/complete", a.completeUpload)
+	mux.HandleFunc("GET /api/secrets/{id}/file", a.downloadFile)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})
@@ -82,6 +97,12 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "wrong_key")
 	case errors.Is(err, store.ErrWrongPassword):
 		writeError(w, http.StatusForbidden, "wrong_password")
+	case errors.Is(err, store.ErrOutOfOrder):
+		writeError(w, http.StatusConflict, "out_of_order")
+	case errors.Is(err, store.ErrTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+	case errors.Is(err, store.ErrSizeMismatch):
+		writeError(w, http.StatusBadRequest, "size_mismatch")
 	default:
 		log.Printf("api: store: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal")
@@ -113,6 +134,7 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 func (a *api) config(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"max_text_bytes":      a.cfg.MaxTextBytes,
+		"max_file_bytes":      a.cfg.MaxFileBytes,
 		"expiry_presets":      presets,
 		"allow_custom_expiry": a.cfg.AllowCustomExpiry,
 		"min_expiry":          minExpiry,
@@ -139,6 +161,7 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 		Meta        string `json:"meta"`
 		Verifier    string `json:"verifier"`
 		KeyVerifier string `json:"key_verifier"`
+		FileSize    *int64 `json:"file_size"` // ciphertext stream bytes; present for file secrets
 	}
 	// Room for the base64 meta plus the other fields.
 	limit := int64(a.cfg.MaxTextBytes+metaOverhead)*4/3 + 1024
@@ -167,6 +190,16 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_expiry")
 		return
 	}
+	if req.FileSize != nil {
+		switch {
+		case *req.FileSize < env.StreamSize(0):
+			writeError(w, http.StatusBadRequest, "bad_request")
+			return
+		case *req.FileSize > env.StreamSize(a.cfg.MaxFileBytes):
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+			return
+		}
+	}
 	oneTime := req.OneTime == nil || *req.OneTime
 	now := a.now()
 	c, err := a.st.CreateSecret(r.Context(), store.NewSecret{
@@ -175,12 +208,18 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 		KeyVerifier: keyVerifier,
 		OneTime:     oneTime,
 		ExpiresAt:   now.Add(time.Duration(*req.ExpiresIn) * time.Second),
+		HasFile:     req.FileSize != nil,
+		FileSize:    ptrValue(req.FileSize),
 	}, now)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"id": c.ID, "status_token": c.StatusToken})
+	resp := map[string]string{"id": c.ID, "status_token": c.StatusToken}
+	if c.UploadToken != "" {
+		resp["upload_token"] = c.UploadToken
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (a *api) openSecret(w http.ResponseWriter, r *http.Request) {
@@ -253,6 +292,91 @@ func (a *api) burnSecret(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	noContent(w)
+}
+
+func ptrValue[T any](p *T) T {
+	var v T
+	if p != nil {
+		v = *p
+	}
+	return v
+}
+
+// authToken returns the token from an "Authorization: <scheme> <token>" header,
+// or "" (which matches nothing) when the scheme differs.
+func authToken(r *http.Request, scheme string) string {
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), scheme+" ")
+	if tok == r.Header.Get("Authorization") {
+		return ""
+	}
+	return tok
+}
+
+func noContent(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// uploadPart appends the next sequential part of a pending file upload.
+func (a *api) uploadPart(w http.ResponseWriter, r *http.Request) {
+	part, err := strconv.Atoi(r.PathValue("part"))
+	if err != nil || part < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	// A part is up to 4 MiB; the server's ReadTimeout is sized for small JSON bodies.
+	// Not every ResponseWriter supports deadlines; then the server default stays.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(partReadTimeout))
+	body := http.MaxBytesReader(w, r.Body, maxPartBytes)
+	err = a.st.AppendPart(r.Context(), r.PathValue("id"), authToken(r, "Upload"), part, body, a.now())
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	noContent(w)
+}
+
+func (a *api) completeUpload(w http.ResponseWriter, r *http.Request) {
+	if err := a.st.CompleteUpload(r.Context(), r.PathValue("id"), authToken(r, "Upload"), a.now()); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	noContent(w)
+}
+
+// fileWriter sets the download headers on the first write, so an error found
+// before any byte is sent can still be answered with JSON.
+type fileWriter struct {
+	w       http.ResponseWriter
+	started bool
+}
+
+func (fw *fileWriter) Write(p []byte) (int, error) {
+	if !fw.started {
+		fw.started = true
+		fw.w.Header().Set("Content-Type", "application/octet-stream")
+		fw.w.Header().Set("Cache-Control", "no-store")
+	}
+	return fw.w.Write(p)
+}
+
+// downloadFile streams a secret's encrypted file to the holder of a download token.
+func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) {
+	fw := &fileWriter{w: w}
+	err := a.st.ReadFile(r.Context(), r.PathValue("id"), authToken(r, "Download"), fw, a.now())
+	switch {
+	case err == nil:
+	case !fw.started:
+		writeStoreError(w, err)
+	default:
+		// Abort the connection so the client sees a broken download, not a short one.
+		log.Printf("api: download: %v", err)
+		panic(http.ErrAbortHandler)
+	}
 }

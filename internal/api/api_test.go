@@ -31,19 +31,21 @@ type fixture struct {
 	h     http.Handler
 	st    *store.SQLite
 	clock *clock
+	dir   string // the store's data dir
 }
 
-var defaultCfg = Config{MaxTextBytes: 65536, AllowCustomExpiry: true, MaxExpiry: 30 * 24 * time.Hour}
+var defaultCfg = Config{MaxTextBytes: 65536, MaxFileBytes: 100 << 20, AllowCustomExpiry: true, MaxExpiry: 30 * 24 * time.Hour}
 
 func newFixture(t *testing.T, cfg Config) *fixture {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "data"))
+	dir := filepath.Join(t.TempDir(), "data")
+	st, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	return &fixture{h: New(st, cfg, c.now), st: st, clock: c}
+	return &fixture{h: New(st, cfg, c.now), st: st, clock: c, dir: dir}
 }
 
 func (f *fixture) do(t *testing.T, method, path string, body any) (int, map[string]any) {
@@ -397,11 +399,12 @@ func TestMalformedOpenIs400(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
-	f := newFixture(t, Config{MaxTextBytes: 1234, AllowCustomExpiry: false, MaxExpiry: 48 * time.Hour})
+	f := newFixture(t, Config{MaxTextBytes: 1234, MaxFileBytes: 5000, AllowCustomExpiry: false, MaxExpiry: 48 * time.Hour})
 	code, out := f.do(t, "GET", "/api/config", nil)
 	wantCode(t, code, out, http.StatusOK, "")
 	want := map[string]any{
 		"max_text_bytes":      float64(1234),
+		"max_file_bytes":      float64(5000),
 		"expiry_presets":      []any{float64(3600), float64(86400), float64(604800)},
 		"allow_custom_expiry": false,
 		"min_expiry":          float64(60),

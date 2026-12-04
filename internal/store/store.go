@@ -50,7 +50,12 @@ type SQLite struct {
 	files string
 
 	uploadMu sync.Mutex
-	uploads  map[string]*sync.Mutex // per-secret lock serialising part appends
+	uploads  map[string]*uploadLock // per-secret locks serialising part appends; dropped when unused
+}
+
+type uploadLock struct {
+	sync.Mutex
+	refs int // calls holding or waiting for the lock
 }
 
 // Open creates dataDir if needed and opens (or initialises) the store in it.
@@ -72,7 +77,7 @@ func Open(dataDir string) (*SQLite, error) {
 	// check-then-update sequences below atomic. Ceiling: one writer at a time;
 	// revisit if profiling shows DB contention (file bytes are copied outside it).
 	db.SetMaxOpenConns(1)
-	s := &SQLite{db: db, files: files, uploads: map[string]*sync.Mutex{}}
+	s := &SQLite{db: db, files: files, uploads: map[string]*uploadLock{}}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -179,22 +184,25 @@ func (s *SQLite) CreateSecret(ctx context.Context, ns NewSecret, now time.Time) 
 	return c, nil
 }
 
-func (s *SQLite) uploadLock(id string) func() {
+// lockUpload serialises upload calls for one secret and returns the unlock.
+func (s *SQLite) lockUpload(id string) func() {
 	s.uploadMu.Lock()
-	mu, ok := s.uploads[id]
-	if !ok {
-		mu = &sync.Mutex{}
-		s.uploads[id] = mu
+	l := s.uploads[id]
+	if l == nil {
+		l = &uploadLock{}
+		s.uploads[id] = l
 	}
+	l.refs++
 	s.uploadMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
-}
-
-func (s *SQLite) forgetUpload(id string) {
-	s.uploadMu.Lock()
-	delete(s.uploads, id)
-	s.uploadMu.Unlock()
+	l.Lock()
+	return func() {
+		l.Unlock()
+		s.uploadMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(s.uploads, id)
+		}
+		s.uploadMu.Unlock()
+	}
 }
 
 type uploadState struct {
@@ -226,7 +234,7 @@ func (s *SQLite) pendingUpload(ctx context.Context, id, token string, now time.T
 // AppendPart appends the next sequential part (numbered from 0) of a file upload.
 // A rejected or failed part leaves the upload unchanged so it can be retried.
 func (s *SQLite) AppendPart(ctx context.Context, id, token string, part int, r io.Reader, now time.Time) error {
-	defer s.uploadLock(id)()
+	defer s.lockUpload(id)()
 	u, err := s.pendingUpload(ctx, id, token, now)
 	if err != nil {
 		return err
@@ -259,10 +267,23 @@ func (s *SQLite) AppendPart(ctx context.Context, id, token string, part int, r i
 	return nil
 }
 
-// CompleteUpload makes a fully uploaded file secret available.
+// CompleteUpload makes a fully uploaded file secret available. Repeating it
+// with the same token succeeds while the secret is available, so a client
+// whose response was lost can retry.
 func (s *SQLite) CompleteUpload(ctx context.Context, id, token string, now time.Time) error {
-	defer s.uploadLock(id)()
+	defer s.lockUpload(id)()
 	u, err := s.pendingUpload(ctx, id, token, now)
+	if errors.Is(err, ErrNotFound) {
+		var tokenHash []byte
+		qerr := s.db.QueryRowContext(ctx, `SELECT upload_hash FROM secrets WHERE id = ? AND state = 'available' AND expires_at > ?`,
+			id, ms(now)).Scan(&tokenHash)
+		if qerr == nil && tokenHash != nil && subtle.ConstantTimeCompare(tokenHash, hash([]byte(token))) == 1 {
+			return nil
+		}
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return qerr
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -278,11 +299,9 @@ func (s *SQLite) CompleteUpload(ctx context.Context, id, token string, now time.
 	if err := os.Rename(part, s.filePath(id)); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'available', upload_hash = NULL WHERE id = ?`, id); err != nil {
-		return err
-	}
-	s.forgetUpload(id)
-	return nil
+	// upload_hash stays so a repeated complete succeeds; burn and expiry clear it.
+	_, err = s.db.ExecContext(ctx, `UPDATE secrets SET state = 'available' WHERE id = ?`, id)
+	return err
 }
 
 type Opened struct {
@@ -487,7 +506,6 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]string, error) {
 		if err := s.removeFiles(id); err != nil {
 			return nil, err
 		}
-		s.forgetUpload(id)
 	}
 
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM downloads WHERE expires_at <= ?`, ms(now)); err != nil {

@@ -17,6 +17,13 @@ const (
 	overhead   = 16
 )
 
+// StreamSize returns the length of the file stream that encrypts n plaintext
+// bytes: the header plus one tag per chunk, with at least one (possibly empty) chunk.
+func StreamSize(n int64) int64 {
+	chunks := max(1, (n+ChunkSize-1)/ChunkSize)
+	return headerSize + n + overhead*chunks
+}
+
 var errTooManyChunks = errors.New("envelope: stream too long")
 
 type streamWriter struct {

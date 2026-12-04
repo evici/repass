@@ -343,3 +343,19 @@ func TestRespondProof(t *testing.T) {
 		t.Fatal("respond proof equals label key")
 	}
 }
+
+// StreamSize gives the ciphertext length of a canonical file stream (SPEC: header 8,
+// one 16-byte tag per chunk, at least one chunk).
+func TestStreamSize(t *testing.T) {
+	for _, c := range []struct{ n, want int64 }{
+		{0, 24},
+		{1, 25},
+		{ChunkSize, 8 + ChunkSize + 16},
+		{ChunkSize + 1, 8 + ChunkSize + 1 + 32},
+		{100 << 20, 8 + 100<<20 + 1600*16},
+	} {
+		if got := StreamSize(c.n); got != c.want {
+			t.Errorf("StreamSize(%d) = %d, want %d", c.n, got, c.want)
+		}
+	}
+}

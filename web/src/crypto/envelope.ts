@@ -364,6 +364,11 @@ export function decryptStream(ks: Keys): TransformStream<Bytes, Bytes> {
   })
 }
 
+/** The file stream length for n plaintext bytes: header, plus a tag per chunk, with at least one chunk. */
+export function streamSize(n: number): number {
+  return HEADER_SIZE + n + TAG_SIZE * Math.max(1, Math.ceil(n / CHUNK_SIZE))
+}
+
 /** Encrypts a File or Blob as a stream, never reading it whole into memory (R8.7). */
 export function encryptFile(ks: Keys, file: Blob, prefix?: Bytes): ReadableStream<Bytes> {
   return (file.stream() as ReadableStream<Bytes>).pipeThrough(encryptStream(ks, prefix))
