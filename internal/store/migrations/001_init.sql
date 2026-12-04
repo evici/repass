@@ -3,6 +3,8 @@ CREATE TABLE secrets (
 	state         TEXT NOT NULL CHECK (state IN ('pending', 'available', 'opened', 'burned', 'expired')),
 	meta          BLOB,             -- client ciphertext; NULL once consumed, burned or expired
 	verifier_hash BLOB NOT NULL,
+	key_verifier_hash BLOB NOT NULL,  -- from K alone; a match with a wrong verifier is a wrong password
+	failed_attempts   INTEGER NOT NULL DEFAULT 0, -- wrong passwords; burned at store.MaxFailedAttempts
 	status_hash   BLOB NOT NULL,
 	upload_hash   BLOB,             -- NULL unless an upload is pending
 	one_time      INTEGER NOT NULL,

@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	ctx = context.Background()
-	t0  = time.Unix(1_800_000_000, 0)
-	ver = []byte("verifier-0123456789abcdef0123456")
+	ctx  = context.Background()
+	t0   = time.Unix(1_800_000_000, 0)
+	ver  = []byte("verifier-0123456789abcdef0123456")
+	kver = []byte("key-verifier-0123456789abcdef012")
 )
 
 func openStore(t *testing.T) (*SQLite, string) {
@@ -33,6 +34,9 @@ func create(t *testing.T, s *SQLite, ns NewSecret) Created {
 	t.Helper()
 	if ns.Verifier == nil {
 		ns.Verifier = ver
+	}
+	if ns.KeyVerifier == nil {
+		ns.KeyVerifier = kver
 	}
 	if ns.ExpiresAt.IsZero() {
 		ns.ExpiresAt = t0.Add(time.Hour)
@@ -66,11 +70,11 @@ func TestCreateGeneratesIDsAndTokens(t *testing.T) {
 func TestOneTimeOpensOnce(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("ct"), OneTime: true})
-	o, err := s.OpenSecret(ctx, c.ID, ver, t0)
+	o, err := s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	if err != nil || string(o.Meta) != "ct" || !o.OneTime || o.DownloadToken != "" {
 		t.Fatalf("first open = %+v, %v", o, err)
 	}
-	_, err = s.OpenSecret(ctx, c.ID, ver, t0)
+	_, err = s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	wantErr(t, err, ErrNotFound)
 }
 
@@ -78,7 +82,7 @@ func TestReusableSecretCountsOpens(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("ct")})
 	for range 2 {
-		if _, err := s.OpenSecret(ctx, c.ID, ver, t0); err != nil {
+		if _, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -96,7 +100,7 @@ func TestOneTimeConcurrentOpenExactlyOneWins(t *testing.T) {
 	wins, notFound := 0, 0
 	for range 50 {
 		wg.Go(func() {
-			_, err := s.OpenSecret(ctx, c.ID, ver, t0)
+			_, err := s.OpenSecret(ctx, c.ID, kver, ver, t0)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -115,26 +119,60 @@ func TestOneTimeConcurrentOpenExactlyOneWins(t *testing.T) {
 	}
 }
 
-func TestWrongVerifierDoesNotConsume(t *testing.T) {
+func TestWrongKeyIsNotCountedAndDoesNotConsume(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("ct"), OneTime: true})
-	_, err := s.OpenSecret(ctx, c.ID, []byte("wrong"), t0)
-	wantErr(t, err, ErrForbidden)
-	if _, err := s.OpenSecret(ctx, c.ID, ver, t0); err != nil {
-		t.Fatalf("correct open after wrong verifier: %v", err)
+	for i := 0; i < 2*MaxFailedAttempts; i++ {
+		_, err := s.OpenSecret(ctx, c.ID, []byte("wrong"), ver, t0)
+		wantErr(t, err, ErrWrongKey)
+	}
+	if _, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil {
+		t.Fatalf("correct open after wrong keys: %v", err)
+	}
+}
+
+func TestWrongPasswordDoesNotConsume(t *testing.T) {
+	s, _ := openStore(t)
+	c := create(t, s, NewSecret{Meta: []byte("ct"), OneTime: true})
+	for i := 0; i < MaxFailedAttempts-1; i++ {
+		_, err := s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
+		wantErr(t, err, ErrWrongPassword)
+	}
+	if _, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil {
+		t.Fatalf("correct open after %d wrong passwords: %v", MaxFailedAttempts-1, err)
+	}
+}
+
+// The 10th wrong password burns the secret, including its file.
+func TestWrongPasswordLimitBurns(t *testing.T) {
+	s, dir := openStore(t)
+	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 1})
+	upload(t, s, c, "x")
+	for i := 0; i < MaxFailedAttempts; i++ {
+		_, err := s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
+		wantErr(t, err, ErrWrongPassword)
+	}
+	_, err := s.OpenSecret(ctx, c.ID, kver, ver, t0)
+	wantErr(t, err, ErrNotFound)
+	st, err := s.Status(ctx, c.ID, c.StatusToken, t0)
+	if err != nil || st.State != "burned" {
+		t.Fatalf("status = %+v, %v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "files", c.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("burned file still present: %v", err)
 	}
 }
 
 func TestUnknownIDNotFound(t *testing.T) {
 	s, _ := openStore(t)
-	_, err := s.OpenSecret(ctx, "AAAAAAAAAAAAAAAAAAAAAA", ver, t0)
+	_, err := s.OpenSecret(ctx, "AAAAAAAAAAAAAAAAAAAAAA", kver, ver, t0)
 	wantErr(t, err, ErrNotFound)
 }
 
 func TestExpiry(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("ct"), ExpiresAt: t0.Add(time.Hour)})
-	_, err := s.OpenSecret(ctx, c.ID, ver, t0.Add(time.Hour))
+	_, err := s.OpenSecret(ctx, c.ID, kver, ver, t0.Add(time.Hour))
 	wantErr(t, err, ErrNotFound)
 	st, err := s.Status(ctx, c.ID, c.StatusToken, t0.Add(time.Hour))
 	if err != nil || st.State != "expired" {
@@ -164,7 +202,7 @@ func TestFileUploadAndRead(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 10})
 	upload(t, s, c, "hello", "world")
-	o, err := s.OpenSecret(ctx, c.ID, ver, t0)
+	o, err := s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	if err != nil || !o.HasFile || o.FileSize != 10 || o.DownloadToken == "" {
 		t.Fatalf("open = %+v, %v", o, err)
 	}
@@ -182,7 +220,7 @@ func TestFileUploadAndRead(t *testing.T) {
 func TestPendingUploadNotOpenable(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 4})
-	_, err := s.OpenSecret(ctx, c.ID, ver, t0)
+	_, err := s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	wantErr(t, err, ErrNotFound)
 }
 
@@ -204,7 +242,7 @@ func TestUploadErrors(t *testing.T) {
 	if err := s.CompleteUpload(ctx, c.ID, c.UploadToken, t0); err != nil {
 		t.Fatal(err)
 	}
-	o, _ := s.OpenSecret(ctx, c.ID, ver, t0)
+	o, _ := s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	if got, err := readFile(s, c.ID, o.DownloadToken, t0); got != "abcdef" || err != nil {
 		t.Fatalf("file = %q, %v", got, err)
 	}
@@ -225,7 +263,7 @@ func TestOneTimeFileDeletedAfterFullRead(t *testing.T) {
 	s, dir := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), OneTime: true, HasFile: true, FileSize: 10})
 	upload(t, s, c, "helloworld")
-	o, err := s.OpenSecret(ctx, c.ID, ver, t0)
+	o, err := s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +284,7 @@ func TestSweepDeletesUndownloadedOneTimeFile(t *testing.T) {
 	s, dir := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), OneTime: true, HasFile: true, FileSize: 1, ExpiresAt: t0.Add(24 * time.Hour)})
 	upload(t, s, c, "x")
-	if _, err := s.OpenSecret(ctx, c.ID, ver, t0); err != nil {
+	if _, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Sweep(ctx, t0.Add(14*time.Minute)); err != nil {
@@ -291,7 +329,7 @@ func TestSweep(t *testing.T) {
 	if again, _ := s.Sweep(ctx, t0.Add(time.Hour)); len(again) != 0 {
 		t.Fatalf("second sweep re-reported %v", again)
 	}
-	if _, err := s.OpenSecret(ctx, living.ID, ver, t0.Add(time.Hour)); err != nil {
+	if _, err := s.OpenSecret(ctx, living.ID, kver, ver, t0.Add(time.Hour)); err != nil {
 		t.Fatalf("unexpired secret swept: %v", err)
 	}
 
@@ -327,7 +365,7 @@ func TestStatusAndBurn(t *testing.T) {
 	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.OpenSecret(ctx, c.ID, ver, t0)
+	_, err = s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	wantErr(t, err, ErrNotFound)
 	st, err := s.Status(ctx, c.ID, c.StatusToken, t0)
 	if err != nil || st.State != "burned" || !st.HasFile {
@@ -341,7 +379,7 @@ func TestStatusAndBurn(t *testing.T) {
 func TestBurnAfterOpenIsNoop(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), OneTime: true})
-	s.OpenSecret(ctx, c.ID, ver, t0)
+	s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +392,7 @@ func TestConsumedMetaLeavesNoTraceOnDisk(t *testing.T) {
 	s, dir := openStore(t)
 	canary := []byte("PLAINTEXT-CANARY")
 	c := create(t, s, NewSecret{Meta: canary, OneTime: true, ExpiresAt: t0.Add(48 * time.Hour)})
-	if _, err := s.OpenSecret(ctx, c.ID, ver, t0); err != nil {
+	if _, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Sweep(ctx, t0.Add(time.Minute)); err != nil {
@@ -384,7 +422,7 @@ func TestReopenKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err := s.OpenSecret(ctx, c.ID, ver, t0); err != nil {
+	if _, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil {
 		t.Fatalf("secret lost across reopen: %v", err)
 	}
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {

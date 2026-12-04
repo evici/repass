@@ -28,14 +28,17 @@ const (
 	DownloadTTL  = 15 * time.Minute // lifetime of a download token
 	UploadWindow = time.Hour        // a file upload must complete within this
 	TombstoneTTL = 24 * time.Hour   // status stays visible this long after expiry
+
+	MaxFailedAttempts = 10 // wrong passwords before a secret is burned
 )
 
 var (
-	ErrNotFound     = errors.New("store: not found")
-	ErrForbidden    = errors.New("store: verifier mismatch")
-	ErrOutOfOrder   = errors.New("store: part out of order")
-	ErrTooLarge     = errors.New("store: upload exceeds declared size")
-	ErrSizeMismatch = errors.New("store: upload size mismatch")
+	ErrNotFound      = errors.New("store: not found")
+	ErrWrongKey      = errors.New("store: key verifier mismatch")
+	ErrWrongPassword = errors.New("store: verifier mismatch")
+	ErrOutOfOrder    = errors.New("store: part out of order")
+	ErrTooLarge      = errors.New("store: upload exceeds declared size")
+	ErrSizeMismatch  = errors.New("store: upload size mismatch")
 )
 
 //go:embed migrations/*.sql
@@ -143,6 +146,7 @@ func (s *SQLite) removeFiles(id string) error {
 type NewSecret struct {
 	Meta        []byte
 	Verifier    []byte
+	KeyVerifier []byte
 	OneTime     bool
 	ExpiresAt   time.Time
 	HasFile     bool
@@ -165,9 +169,9 @@ func (s *SQLite) CreateSecret(ctx context.Context, ns NewSecret, now time.Time) 
 		state, uploadHash = "pending", hash([]byte(c.UploadToken))
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO secrets
-		(id, state, meta, verifier_hash, status_hash, upload_hash, one_time, has_file, file_size, notify_email, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, state, ns.Meta, hash(ns.Verifier), hash([]byte(c.StatusToken)), uploadHash,
+		(id, state, meta, verifier_hash, key_verifier_hash, status_hash, upload_hash, one_time, has_file, file_size, notify_email, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, state, ns.Meta, hash(ns.Verifier), hash(ns.KeyVerifier), hash([]byte(c.StatusToken)), uploadHash,
 		ns.OneTime, ns.HasFile, ns.FileSize, ns.NotifyEmail, ms(now), ms(ns.ExpiresAt))
 	if err != nil {
 		return Created{}, err
@@ -289,28 +293,37 @@ type Opened struct {
 	DownloadToken string // set when HasFile; valid for DownloadTTL
 }
 
-// OpenSecret returns a secret's meta to a holder of its verifier. One-time
-// secrets are consumed atomically; a wrong verifier consumes nothing.
-func (s *SQLite) OpenSecret(ctx context.Context, id string, verifier []byte, now time.Time) (Opened, error) {
+// OpenSecret returns a secret's meta to a holder of its verifiers. One-time
+// secrets are consumed atomically. A wrong key verifier changes nothing; a
+// right key with a wrong verifier (a wrong password) is counted, and the
+// MaxFailedAttempts-th one burns the secret.
+func (s *SQLite) OpenSecret(ctx context.Context, id string, keyVerifier, verifier []byte, now time.Time) (Opened, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Opened{}, err
 	}
 	defer tx.Rollback()
 	var o Opened
-	var verifierHash []byte
+	var verifierHash, keyVerifierHash []byte
 	var expires int64
-	err = tx.QueryRowContext(ctx, `SELECT meta, verifier_hash, one_time, has_file, file_size, expires_at
+	var failed int
+	err = tx.QueryRowContext(ctx, `SELECT meta, verifier_hash, key_verifier_hash, failed_attempts, one_time, has_file, file_size, expires_at
 		FROM secrets WHERE id = ? AND state = 'available'`, id).
-		Scan(&o.Meta, &verifierHash, &o.OneTime, &o.HasFile, &o.FileSize, &expires)
+		Scan(&o.Meta, &verifierHash, &keyVerifierHash, &failed, &o.OneTime, &o.HasFile, &o.FileSize, &expires)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && ms(now) >= expires) {
 		return Opened{}, ErrNotFound
 	}
 	if err != nil {
 		return Opened{}, err
 	}
+	if subtle.ConstantTimeCompare(keyVerifierHash, hash(keyVerifier)) != 1 {
+		return Opened{}, ErrWrongKey
+	}
 	if subtle.ConstantTimeCompare(verifierHash, hash(verifier)) != 1 {
-		return Opened{}, ErrForbidden
+		if err := s.failAttempt(ctx, tx, id, failed+1 >= MaxFailedAttempts); err != nil {
+			return Opened{}, err
+		}
+		return Opened{}, ErrWrongPassword
 	}
 	if o.OneTime {
 		_, err = tx.ExecContext(ctx, `UPDATE secrets SET state = 'opened', meta = NULL, opened_at = ?, open_count = 1 WHERE id = ?`, ms(now), id)
@@ -328,6 +341,30 @@ func (s *SQLite) OpenSecret(ctx context.Context, id string, verifier []byte, now
 		}
 	}
 	return o, tx.Commit()
+}
+
+// failAttempt records a wrong password inside tx and commits it, burning the
+// secret when burn is set.
+func (s *SQLite) failAttempt(ctx context.Context, tx *sql.Tx, id string, burn bool) error {
+	q := `UPDATE secrets SET failed_attempts = failed_attempts + 1 WHERE id = ?`
+	if burn {
+		q = `UPDATE secrets SET failed_attempts = failed_attempts + 1, state = 'burned', meta = NULL WHERE id = ?`
+	}
+	if _, err := tx.ExecContext(ctx, q, id); err != nil {
+		return err
+	}
+	if burn {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if burn {
+		return s.removeFiles(id)
+	}
+	return nil
 }
 
 // ReadFile copies a secret's encrypted file to w. For one-time secrets the file
