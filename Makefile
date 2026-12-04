@@ -1,4 +1,4 @@
-.PHONY: build web test lint run
+.PHONY: build web test e2e lint run
 
 WEB_SRC := $(shell find web/src web/public -type f) web/index.html web/package.json web/vite.config.ts
 
@@ -16,6 +16,10 @@ web/node_modules: web/package.json
 
 test: web
 	go test -race ./...
+	pnpm -C web test
+
+e2e: build
+	pnpm -C web e2e
 
 lint: web
 	go vet ./...

@@ -1,0 +1,86 @@
+{
+  "app": {
+    "name": "repass",
+    "tagline": "End-to-end encrypted, self-destructing secrets"
+  },
+  "common": {
+    "copy": "Copy",
+    "copied": "Copied",
+    "loading": "Loading…",
+    "copyFailed": "Couldn't copy. Select the text and copy it manually."
+  },
+  "create": {
+    "title": "Share a secret",
+    "description": "Your secret is encrypted in this browser. The server never sees it or the key.",
+    "secret": "Secret",
+    "secretPlaceholder": "Paste a password, token, or message",
+    "expiry": "Expires after",
+    "expiry_3600": "1 hour",
+    "expiry_86400": "1 day",
+    "expiry_604800": "1 week",
+    "expiryCustom": "Custom",
+    "customAmount": "Amount",
+    "unit_60": "minutes",
+    "unit_3600": "hours",
+    "unit_86400": "days",
+    "oneTime": "Delete after first view",
+    "password": "Extra password (optional)",
+    "passwordHint": "The recipient must also enter this. Send it through a different channel.",
+    "split": "Send the key separately",
+    "splitHint": "The link won't contain the key; you send the key through another channel.",
+    "submit": "Create secret link",
+    "submitHint": "Ctrl+Enter or ⌘+Enter",
+    "working": "Encrypting…",
+    "empty": "Enter a secret first.",
+    "tooLong": "This secret is too long.",
+    "customRange": "Choose between {{min}} and {{max}}."
+  },
+  "created": {
+    "title": "Your secret link is ready",
+    "link": "Link",
+    "key": "Key",
+    "linkOnlyHint": "Send the link and the key through different channels.",
+    "oneTimeHint": "The secret can be viewed once.",
+    "expiresHint": "It expires {{when}}.",
+    "another": "Create another secret"
+  },
+  "reveal": {
+    "title": "Someone shared a secret with you",
+    "description": "Revealing it may delete it, so be ready to copy it.",
+    "key": "Key",
+    "keyPlaceholder": "Paste the key you received separately",
+    "password": "Password",
+    "reveal": "Reveal secret",
+    "working": "Decrypting…",
+    "revealedTitle": "Secret",
+    "revealedOneTime": "This secret has been deleted from the server. Copy it now; it won't be shown again.",
+    "goneTitle": "Secret not available",
+    "gone": "This secret doesn't exist, was already viewed, or has expired.",
+    "badLink": "This link is incomplete or damaged. Ask the sender for a new one.",
+    "badKey": "That key isn't valid. Check that you pasted all of it.",
+    "unsupported": "This secret is a file, which this version can't open yet. If it could be viewed only once, it has now been deleted.",
+    "passwordRequired": "Enter the password.",
+    "linkKeyWrong": "This link's key doesn't match the secret. Ask the sender for a new link.",
+    "undecryptable": "The secret was opened but couldn't be decrypted, so it may now be deleted. Ask the sender to share it again."
+  },
+  "errors": {
+    "wrong_password": "Wrong password. The secret is deleted after 10 wrong attempts.",
+    "wrong_key": "Wrong key. Check that you pasted the right one.",
+    "too_large": "This secret is too long.",
+    "invalid_expiry": "That expiry isn't allowed.",
+    "network": "Couldn't reach the server. Try again.",
+    "generic": "Something went wrong. Try again."
+  },
+  "notFound": {
+    "title": "Page not found",
+    "home": "Share a secret"
+  },
+  "duration": {
+    "minutes_one": "{{count}} minute",
+    "minutes_other": "{{count}} minutes",
+    "hours_one": "{{count}} hour",
+    "hours_other": "{{count}} hours",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days"
+  }
+}

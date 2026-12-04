@@ -1,0 +1,212 @@
+import { type FormEvent, type KeyboardEvent, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ApiError, type Config, getConfig } from '@/api'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { SecretInput } from '@/components/SecretInput'
+import { type CreatedSecret, createTextSecret, textFits } from '@/secrets'
+import { Created } from './Created'
+
+const DEFAULT_EXPIRY = 86400
+const UNITS = [60, 3600, 86400] as const
+type Unit = (typeof UNITS)[number]
+
+/** Error message key for a failed create. */
+function errorKey(err: unknown) {
+  if (err instanceof ApiError && ['too_large', 'invalid_expiry', 'network'].includes(err.code)) {
+    return `errors.${err.code as 'too_large' | 'invalid_expiry' | 'network'}` as const
+  }
+  return 'errors.generic' as const
+}
+
+export function Create() {
+  const { t } = useTranslation()
+  const [config, setConfig] = useState<Config | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [text, setText] = useState('')
+  const [expiry, setExpiry] = useState(String(DEFAULT_EXPIRY))
+  const [customAmount, setCustomAmount] = useState('2')
+  const [customUnit, setCustomUnit] = useState<Unit>(86400)
+  const [oneTime, setOneTime] = useState(true)
+  const [password, setPassword] = useState('')
+  const [split, setSplit] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [created, setCreated] = useState<{ secret: CreatedSecret; split: boolean; oneTime: boolean; expiresAt: number } | null>(
+    null,
+  )
+
+  useEffect(() => {
+    getConfig().then(setConfig, () => setLoadFailed(true))
+  }, [])
+
+  if (created) {
+    return (
+      <Created
+        {...created}
+        onAnother={() => {
+          setCreated(null)
+          setText('')
+          setPassword('')
+        }}
+      />
+    )
+  }
+  if (loadFailed) {
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>{t('errors.network')}</AlertDescription>
+      </Alert>
+    )
+  }
+  if (!config) return <p className="text-center text-muted-foreground">{t('common.loading')}</p>
+
+  const fmt = (secs: number) =>
+    secs % 86400 === 0
+      ? t('duration.days', { count: secs / 86400 })
+      : secs % 3600 === 0
+        ? t('duration.hours', { count: secs / 3600 })
+        : t('duration.minutes', { count: Math.round(secs / 60) })
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (busy) return
+    setError('')
+    if (text === '') return setError(t('create.empty'))
+    if (!textFits(text, config.max_text_bytes)) return setError(t('create.tooLong'))
+    const expiresIn = expiry === 'custom' ? Math.round(Number(customAmount) * customUnit) : Number(expiry)
+    if (expiry === 'custom' && !(expiresIn >= config.min_expiry && expiresIn <= config.max_expiry)) {
+      return setError(t('create.customRange', { min: fmt(config.min_expiry), max: fmt(config.max_expiry) }))
+    }
+    setBusy(true)
+    try {
+      const secret = await createTextSecret({ text, password, expiresIn, oneTime })
+      setCreated({ secret, split, oneTime, expiresAt: Date.now() + expiresIn * 1000 })
+    } catch (err) {
+      setError(t(errorKey(err)))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitOnCtrlEnter = (e: KeyboardEvent<HTMLFormElement>) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      e.currentTarget.requestSubmit()
+    }
+  }
+
+  return (
+    <form onSubmit={submit} onKeyDown={submitOnCtrlEnter} noValidate>
+      <fieldset disabled={busy} className="contents">
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('create.title')}</CardTitle>
+            <CardDescription>{t('create.description')}</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-6">
+            <div className="grid gap-2">
+              <Label htmlFor="secret">{t('create.secret')}</Label>
+              <Textarea
+                id="secret"
+                autoFocus
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={t('create.secretPlaceholder')}
+                className="min-h-36 font-mono"
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </div>
+
+            <div className="grid gap-2">
+              <Label htmlFor="expiry">{t('create.expiry')}</Label>
+              <div className="flex flex-wrap gap-2">
+                <Select value={expiry} onValueChange={setExpiry}>
+                  <SelectTrigger id="expiry" className="w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {config.expiry_presets
+                      .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
+                      .map((p) => (
+                        <SelectItem key={p} value={String(p)}>
+                          {t(`create.expiry_${p}`)}
+                        </SelectItem>
+                      ))}
+                    {config.allow_custom_expiry && <SelectItem value="custom">{t('create.expiryCustom')}</SelectItem>}
+                  </SelectContent>
+                </Select>
+                {expiry === 'custom' && (
+                  <>
+                    <Input
+                      type="number"
+                      min={1}
+                      value={customAmount}
+                      onChange={(e) => setCustomAmount(e.target.value)}
+                      aria-label={t('create.customAmount')}
+                      className="w-24"
+                    />
+                    <Select value={String(customUnit)} onValueChange={(v) => setCustomUnit(Number(v) as Unit)}>
+                      <SelectTrigger className="w-32" aria-label={t('create.expiry')}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {UNITS.map((u) => (
+                          <SelectItem key={u} value={String(u)}>
+                            {t(`create.unit_${u}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <Switch id="one-time" checked={oneTime} onCheckedChange={setOneTime} />
+              <Label htmlFor="one-time">{t('create.oneTime')}</Label>
+            </div>
+
+            <div className="grid gap-2">
+              <Label htmlFor="password">{t('create.password')}</Label>
+              <SecretInput
+                id="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <p className="text-sm text-muted-foreground">{t('create.passwordHint')}</p>
+            </div>
+
+            <div className="grid gap-1">
+              <div className="flex items-center gap-3">
+                <Switch id="split" checked={split} onCheckedChange={setSplit} />
+                <Label htmlFor="split">{t('create.split')}</Label>
+              </div>
+              <p className="text-sm text-muted-foreground">{t('create.splitHint')}</p>
+            </div>
+
+            {error && (
+              <Alert variant="destructive">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+          </CardContent>
+          <CardFooter className="flex flex-wrap items-center justify-between gap-2">
+            <Button type="submit" disabled={busy}>
+              {busy ? t('create.working') : t('create.submit')}
+            </Button>
+            <span className="text-xs text-muted-foreground">{t('create.submitHint')}</span>
+          </CardFooter>
+        </Card>
+      </fieldset>
+    </form>
+  )
+}
