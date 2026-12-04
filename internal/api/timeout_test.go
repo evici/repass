@@ -16,7 +16,7 @@ import (
 // whose ReadTimeout is short, as the production server's is relative to large bodies.
 func liveServer(t *testing.T, f *fixture, readTimeout time.Duration) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewUnstartedServer(server.New(fstest.MapFS{"index.html": {Data: []byte("x")}}, f.h))
+	srv := httptest.NewUnstartedServer(server.New(fstest.MapFS{"index.html": {Data: []byte("x")}}, f.h, http.NotFoundHandler()))
 	srv.Config.ReadTimeout = readTimeout
 	srv.Start()
 	t.Cleanup(srv.Close)

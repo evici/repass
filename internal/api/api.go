@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"repass/internal/auth"
 	env "repass/internal/envelope"
 	"repass/internal/store"
 )
@@ -41,6 +42,8 @@ type Config struct {
 	MaxFileBytes      int64 // largest accepted file plaintext
 	AllowCustomExpiry bool
 	MaxExpiry         time.Duration // upper bound for custom expiry
+	RequireAuth       bool          // creating needs a login session or an API token
+	Login             bool          // OIDC login is configured
 }
 
 const (
@@ -146,7 +149,11 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	return err == nil
 }
 
-func (a *api) config(w http.ResponseWriter, _ *http.Request) {
+func (a *api) config(w http.ResponseWriter, r *http.Request) {
+	var user *string
+	if actor := auth.Actor(r.Context()); actor != "" {
+		user = &actor
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"max_text_bytes":      a.cfg.MaxTextBytes,
 		"max_file_bytes":      a.cfg.MaxFileBytes,
@@ -154,7 +161,17 @@ func (a *api) config(w http.ResponseWriter, _ *http.Request) {
 		"allow_custom_expiry": a.cfg.AllowCustomExpiry,
 		"min_expiry":          minExpiry,
 		"max_expiry":          int64(a.cfg.MaxExpiry / time.Second),
+		"auth":                map[string]any{"required": a.cfg.RequireAuth, "login": a.cfg.Login, "user": user},
 	})
+}
+
+// gate enforces the create-gate (RequireAuth). On refusal it writes 401 and returns false.
+func (a *api) gate(w http.ResponseWriter, r *http.Request) bool {
+	if a.cfg.RequireAuth && auth.Actor(r.Context()) == "" {
+		writeError(w, http.StatusUnauthorized, "auth_required")
+		return false
+	}
+	return true
 }
 
 func (a *api) validExpiry(secs int64) bool {
@@ -170,6 +187,9 @@ func decodeVerifier(s string) ([]byte, bool) {
 }
 
 func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
+	if !a.gate(w, r) {
+		return
+	}
 	var req struct {
 		ExpiresIn   *int64 `json:"expires_in"`
 		OneTime     *bool  `json:"one_time"`

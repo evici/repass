@@ -17,17 +17,18 @@ import (
 	"time"
 
 	"repass/internal/api"
+	"repass/internal/auth"
 	"repass/internal/server"
 	"repass/internal/store"
 	"repass/web"
 )
 
 type config struct {
-	address   string
-	port      int
-	publicURL string
-	dataDir   string
-	api       api.Config
+	address string
+	port    int
+	dataDir string
+	api     api.Config
+	auth    auth.Config
 }
 
 // duration is a flag.Value for a positive time.Duration that also accepts
@@ -74,12 +75,19 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fset := flag.NewFlagSet("repass-server", flag.ContinueOnError)
 	fset.StringVar(&cfg.address, "address", "", "listen address")
 	fset.IntVar(&cfg.port, "port", 8080, "listen port")
-	fset.StringVar(&cfg.publicURL, "public-url", "", "external base URL, e.g. https://secrets.example.com")
+	fset.StringVar(&cfg.auth.PublicURL, "public-url", "", "external base URL, e.g. https://secrets.example.com")
 	fset.StringVar(&cfg.dataDir, "data-dir", "data", "directory for the database and encrypted files")
 	fset.IntVar(&cfg.api.MaxTextBytes, "max-text-bytes", 65536, "largest accepted text envelope, in bytes")
 	fset.Int64Var(&cfg.api.MaxFileBytes, "max-file-bytes", 100<<20, "largest accepted file, in bytes")
 	fset.BoolVar(&cfg.api.AllowCustomExpiry, "allow-custom-expiry", true, "accept expiry values other than the presets")
 	fset.Var(duration{&cfg.api.MaxExpiry}, "max-expiry", "longest custom expiry, e.g. 30d or 12h")
+	fset.BoolVar(&cfg.api.RequireAuth, "require-auth", false, "creating secrets and requests needs a login or an API token")
+	fset.StringVar(&cfg.auth.Issuer, "oidc-issuer", "", "OIDC issuer URL; enables login")
+	fset.StringVar(&cfg.auth.ClientID, "oidc-client-id", "", "OIDC client ID")
+	fset.StringVar(&cfg.auth.ClientSecret, "oidc-client-secret", "", "OIDC client secret")
+	fset.Var(list{&cfg.auth.AllowedDomains}, "oidc-allowed-domains", "comma-separated email domains allowed to log in (default any)")
+	fset.StringVar(&cfg.auth.EmailClaim, "oidc-email-claim", "email", "ID token claim holding the user's email, e.g. preferred_username for Entra ID; email_verified is checked only for \"email\", so use a claim users cannot edit")
+	fset.Var(tokens{&cfg.auth.APITokens}, "api-token", "comma-separated API tokens as name:secret")
 	if err := fset.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -103,7 +111,61 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	if err == nil && cfg.api.MaxFileBytes < 0 {
 		err = errors.New("max-file-bytes must not be negative")
 	}
+	if err == nil && cfg.api.RequireAuth && cfg.auth.Issuer == "" && len(cfg.auth.APITokens) == 0 {
+		err = errors.New("require-auth needs oidc-issuer or api-token, or nobody could create secrets")
+	}
 	return cfg, err
+}
+
+// list is a flag.Value for a comma-separated list.
+type list struct{ s *[]string }
+
+func (v list) String() string {
+	if v.s == nil {
+		return ""
+	}
+	return strings.Join(*v.s, ",")
+}
+
+func (v list) Set(s string) error {
+	*v.s = nil
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			*v.s = append(*v.s, item)
+		}
+	}
+	return nil
+}
+
+// tokens is a flag.Value for API tokens given as name:secret,… It never prints the secrets.
+type tokens struct{ m *map[string]string }
+
+func (tokens) String() string { return "" }
+
+func (v tokens) Set(s string) error {
+	m := map[string]string{}
+	for _, item := range strings.Split(s, ",") {
+		name, secret, _ := strings.Cut(strings.TrimSpace(item), ":")
+		if name == "" || secret == "" {
+			return errors.New("want name:secret")
+		}
+		if _, dup := m[name]; dup {
+			return fmt.Errorf("token name %q given twice", name)
+		}
+		m[name] = secret
+	}
+	*v.m = m
+	return nil
+}
+
+// newHandler builds the root handler: the SPA, the API behind auth, and the login routes.
+func newHandler(cfg config, st *store.SQLite, assets fs.FS, now func() time.Time) (http.Handler, error) {
+	a, err := auth.New(cfg.auth, st, now)
+	if err != nil {
+		return nil, err
+	}
+	cfg.api.Login = a.LoginEnabled()
+	return server.New(assets, a.API(api.New(st, cfg.api, now)), a.Routes()), nil
 }
 
 // minTextBytes is the smallest padded meta plaintext (see envelope.pad); a
@@ -143,10 +205,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	handler, err := newHandler(cfg, st, assets, time.Now)
+	if err != nil {
+		log.Fatal(err)
+	}
 	go sweepEvery(context.Background(), st, time.Minute)
 	addr := net.JoinHostPort(cfg.address, strconv.Itoa(cfg.port))
 	log.Printf("repass-server listening on %s", addr)
-	handler := server.New(assets, api.New(st, cfg.api, time.Now))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

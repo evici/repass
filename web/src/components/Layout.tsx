@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AuthBar } from '@/auth/AuthBar'
 
 export function Layout({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
@@ -17,6 +18,7 @@ export function Layout({ children }: { children: ReactNode }) {
           <a href="/r/new" className="underline-offset-4 hover:underline">
             {t('nav.request')}
           </a>
+          <AuthBar />
         </nav>
       </header>
       <main className="w-full max-w-xl">{children}</main>

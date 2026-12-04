@@ -92,7 +92,8 @@
     "too_large": "This secret is too long.",
     "invalid_expiry": "That expiry isn't allowed.",
     "network": "Couldn't reach the server. Try again.",
-    "generic": "Something went wrong. Try again."
+    "generic": "Something went wrong. Try again.",
+    "auth_required": "Your login has ended. Log in again, then retry."
   },
   "notFound": {
     "title": "Page not found",
@@ -192,5 +193,13 @@
     "invalidTitle": "Inbox not available",
     "invalid": "This inbox link isn't valid, or the request was removed a day after it expired.",
     "fileConsumed": "The answer has been deleted from the server. Save the file now: it can be downloaded once, within 15 minutes."
+  },
+  "auth": {
+    "login": "Log in",
+    "logout": "Log out",
+    "signedInAs": "Signed in as {{user}}",
+    "requiredTitle": "Log in to continue",
+    "required": "Only signed-in users can create secrets and requests on this server.",
+    "requiredNoLogin": "This server only accepts secrets and requests sent with an API token, for example from the repass CLI."
   }
 }

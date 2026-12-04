@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, type Config, getConfig } from '@/api'
+import { LoginRequired } from '@/auth/LoginRequired'
 import { CopyField } from '@/components/CopyField'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -65,6 +66,7 @@ export function RequestNew() {
     )
   }
   if (!config) return <p className="text-center text-muted-foreground">{t('common.loading')}</p>
+  if (config.auth.required && !config.auth.user) return <LoginRequired auth={config.auth} />
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -74,7 +76,8 @@ export function RequestNew() {
     try {
       setCreated(await createRequest({ label: label.trim(), expiresIn: Number(expiry) }))
     } catch (err) {
-      setError(t(err instanceof ApiError && err.code === 'network' ? 'errors.network' : 'errors.generic'))
+      const known = err instanceof ApiError && (err.code === 'network' || err.code === 'auth_required')
+      setError(t(known ? `errors.${err.code as 'network' | 'auth_required'}` : 'errors.generic'))
     } finally {
       setBusy(false)
     }

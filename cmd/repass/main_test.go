@@ -276,6 +276,25 @@ func TestTokenSentOnCreate(t *testing.T) {
 	}
 }
 
+// A 401 on create explains REPASS_TOKEN.
+func TestCreateAuthErrors(t *testing.T) {
+	for code, want := range map[string]string{
+		"auth_required": "this server needs an API token: set REPASS_TOKEN",
+		"invalid_token": "the server rejected REPASS_TOKEN",
+	} {
+		srv := newServer(t, func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				w.Write([]byte(`{"error":"` + code + `"}`))
+			})
+		})
+		r := cli(t, srv, "x", nil, nil, "send")
+		if r.code == 0 || !strings.Contains(r.stderr, want) {
+			t.Fatalf("%s: exit %d, stderr %q", code, r.code, r.stderr)
+		}
+	}
+}
+
 // A part whose response was lost is retried; the 409 that follows means it landed.
 // A transient 503 is retried too.
 func TestUploadRetries(t *testing.T) {

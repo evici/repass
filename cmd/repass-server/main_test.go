@@ -36,8 +36,8 @@ func TestDashedFlagMapsToUnderscoreEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.publicURL != "https://x.example" {
-		t.Fatalf("publicURL = %q", cfg.publicURL)
+	if cfg.auth.PublicURL != "https://x.example" {
+		t.Fatalf("PublicURL = %q", cfg.auth.PublicURL)
 	}
 }
 

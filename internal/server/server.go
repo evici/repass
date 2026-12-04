@@ -8,13 +8,14 @@ import (
 )
 
 // New returns the root handler. assets holds the built SPA (index.html at its
-// root); api serves everything under /api/.
-func New(assets fs.FS, api http.Handler) http.Handler {
+// root); api serves everything under /api/ and auth everything under /auth/.
+func New(assets fs.FS, api, auth http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok"))
 	})
 	mux.Handle("/api/", api)
+	mux.Handle("/auth/", auth)
 	mux.Handle("/", spa(assets))
 	return mux
 }

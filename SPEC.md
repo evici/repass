@@ -84,7 +84,7 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 
 | Method & path | Auth | Purpose |
 |---|---|---|
-| `GET /api/config` | none | Limits, expiry presets, custom-expiry policy, auth state, enabled features |
+| `GET /api/config` | none | Limits, expiry presets, custom-expiry policy, enabled features, and `auth: {required, login, user}`: `login` is true when OIDC is configured; `user` is the caller's login email or API token name, else null |
 | `POST /api/secrets` | create-gate | `{expires_in, one_time, meta, verifier, key_verifier, file_size?, notify?}` → `201 {id, status_token, upload_token?}`. `expires_in` is in seconds; `one_time` defaults to true |
 | `PUT /api/secrets/{id}/file/{part}` | `Authorization: Upload <token>` | Append the next sequential part (≤ 4 MiB + overhead) |
 | `POST /api/secrets/{id}/file/complete` | Upload token | Seals the upload; the declared size must match |
@@ -98,11 +98,11 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 | `POST /api/requests/{id}/open` | `X-Manage-Token` + `{key_verifier, verifier}` | Same response as secret open, plus `eph_pub`; consumes the answer. The file downloads through `GET /api/secrets/{id}/file` |
 | `GET /api/requests/{id}/status` | `X-Manage-Token` | `{state, label?, created_at, expires_at, answered_at, opened_at, has_file, eph_pub?}`; `eph_pub` once answered, so the requester can derive the verifiers before opening |
 | `DELETE /api/requests/{id}` | `X-Manage-Token` | Burn → `204`. Idempotent like secret burn; an opened request stays opened |
-| `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` | n/a | OIDC (authorization code with PKCE) |
+| `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` | n/a | OIDC (authorization code with PKCE). Login redirects to the provider; the callback sets the session cookie and redirects to `/`, or answers a plain-text `4xx`/`502`; logout → `204`. `404` when OIDC is not configured |
 | `GET /healthz` | none | Liveness |
 | `GET /metrics` | none, served only on `--metrics-address` | Prometheus |
 
-- **create-gate:** open to anyone unless `--require-auth` is set. With it, creating needs a session cookie or `Authorization: Bearer <api-token>`.
+- **create-gate:** open to anyone unless `--require-auth` is set. With it, creating needs a session cookie or `Authorization: Bearer <api-token>`; an anonymous create gets `401 auth_required`. A wrong bearer token gets `401 invalid_token` on any API call, with or without `--require-auth`.
 - **Responding to a request** never requires auth.
 - **Secret states:** `pending` (file not yet uploaded), `available`, `opened` (one-time and consumed), `burned`, `expired`.
 - **Request states:** `open`, `answered`, `opened`, `burned`, `expired`.
@@ -166,8 +166,8 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 **R11 Auth.**
 - R11.1 Without `--require-auth`, creating needs no login.
 - R11.2 With `--require-auth`, an anonymous create returns `401`, a create with a valid session or API token succeeds, and opening still needs no auth.
-- R11.3 OIDC login rejects emails outside `--oidc-allowed-domains` (when set) and unverified emails. The claim used is configurable, for Entra ID.
-- R11.4 State-changing requests whose `Origin` is not `--public-url` return `403`. Session cookies are `HttpOnly; Secure; SameSite=Lax`.
+- R11.3 OIDC login rejects emails outside `--oidc-allowed-domains` (when set; exact domain match, case-insensitive) and unverified emails. The claim used is configurable (`--oidc-email-claim`, for Entra ID); `email_verified` is required only for the default `email` claim.
+- R11.4 Cross-origin state-changing requests under `/api/` and `/auth/` return `403 cross_origin`: `Sec-Fetch-Site: cross-site`/`same-site`, or an `Origin` that is neither the request's own host nor `--public-url` (Go's `http.CrossOriginProtection`). Requests without either header (the CLI) pass. Session cookies are `HttpOnly; Secure; SameSite=Lax` with a 12h lifetime; `Secure` is dropped only when `--public-url` is `http://` (local development).
 - R11.5 API tokens are given as `--api-token name:secret,…`, compared in constant time, and the token name is recorded as the actor.
 
 **R12 Notifications.**

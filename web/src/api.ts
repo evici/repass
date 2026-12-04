@@ -1,5 +1,11 @@
 // Client for the repass HTTP API (SPEC "HTTP API v1").
 
+export interface AuthState {
+  required: boolean // creating needs a login or an API token
+  login: boolean // OIDC login is configured
+  user: string | null // the logged-in email
+}
+
 export interface Config {
   max_text_bytes: number
   max_file_bytes: number
@@ -7,6 +13,7 @@ export interface Config {
   allow_custom_expiry: boolean
   min_expiry: number
   max_expiry: number
+  auth: AuthState
 }
 
 export interface CreateSecretRequest {
@@ -105,6 +112,8 @@ async function call<T>(method: string, path: string, body?: unknown, headers: Re
 }
 
 export const getConfig = () => call<Config>('GET', '/api/config')
+
+export const logout = () => call<object>('POST', '/auth/logout')
 
 export const createSecret = (req: CreateSecretRequest) =>
   call<{ id: string; status_token: string; upload_token?: string }>('POST', '/api/secrets', req)

@@ -15,6 +15,9 @@ func decodeKey(s string) ([]byte, bool) {
 }
 
 func (a *api) createRequest(w http.ResponseWriter, r *http.Request) {
+	if !a.gate(w, r) {
+		return
+	}
 	var req struct {
 		ExpiresIn    *int64  `json:"expires_in"`
 		RespondProof string  `json:"respond_proof"`

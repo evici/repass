@@ -498,7 +498,7 @@ func (s *SQLite) Burn(ctx context.Context, id, statusToken string, now time.Time
 }
 
 // Sweep expires due secrets and stalled uploads (returning their IDs), deletes
-// files no longer downloadable, drops old tombstones, and truncates the WAL so
+// files no longer downloadable, drops old tombstones and expired sessions, and truncates the WAL so
 // consumed ciphertext does not linger on disk.
 func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM secrets WHERE
@@ -549,6 +549,9 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]string, error) {
 		return nil, err
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM requests WHERE expires_at <= ?`, ms(now.Add(-TombstoneTTL))); err != nil {
+		return nil, err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, ms(now)); err != nil {
 		return nil, err
 	}
 	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {

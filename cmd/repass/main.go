@@ -269,7 +269,17 @@ func send(ctx context.Context, args []string, e *env) error {
 		StatusToken string `json:"status_token"`
 		UploadToken string `json:"upload_token"`
 	}
-	if err := call(ctx, e.client, "POST", base+"/api/secrets", headers, body, &created); err != nil {
+	err = call(ctx, e.client, "POST", base+"/api/secrets", headers, body, &created)
+	var ae *apiError
+	if errors.As(err, &ae) {
+		switch ae.code {
+		case "auth_required":
+			return errors.New("this server needs an API token: set REPASS_TOKEN")
+		case "invalid_token":
+			return errors.New("the server rejected REPASS_TOKEN")
+		}
+	}
+	if err != nil {
 		return err
 	}
 	secretPath := base + "/api/secrets/" + url.PathEscape(created.ID)

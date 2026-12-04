@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, type Config, getConfig } from '@/api'
+import { LoginRequired } from '@/auth/LoginRequired'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,8 +23,8 @@ type Unit = (typeof UNITS)[number]
 
 /** Error message key for a failed create. */
 function errorKey(err: unknown) {
-  if (err instanceof ApiError && ['too_large', 'invalid_expiry', 'network'].includes(err.code)) {
-    return `errors.${err.code as 'too_large' | 'invalid_expiry' | 'network'}` as const
+  if (err instanceof ApiError && ['too_large', 'invalid_expiry', 'network', 'auth_required'].includes(err.code)) {
+    return `errors.${err.code as 'too_large' | 'invalid_expiry' | 'network' | 'auth_required'}` as const
   }
   return 'errors.generic' as const
 }
@@ -72,6 +73,7 @@ export function Create() {
     )
   }
   if (!config) return <p className="text-center text-muted-foreground">{t('common.loading')}</p>
+  if (config.auth.required && !config.auth.user) return <LoginRequired auth={config.auth} />
 
   const fmt = (secs: number) =>
     secs % 86400 === 0
