@@ -151,8 +151,11 @@ func requestKeys(priv *ecdh.PrivateKey, pub *ecdh.PublicKey, ephPub, reqPub []by
 // RespondProof is what a responder presents to answer a secret request. The
 // server stores only its SHA-256, so answering needs the responder link
 // (which carries reqPub), not just the request id.
-func RespondProof(reqPub []byte) [32]byte {
-	return [32]byte(expand(reqPub, nil, "repass/v1/request-respond", 32))
+func RespondProof(reqPub []byte) ([32]byte, error) {
+	if len(reqPub) != 32 {
+		return [32]byte{}, ErrMalformed
+	}
+	return [32]byte(expand(reqPub, nil, "repass/v1/request-respond", 32)), nil
 }
 
 // LabelKey seals a secret request's label. Only holders of the responder link
@@ -160,10 +163,13 @@ func RespondProof(reqPub []byte) [32]byte {
 // it has no file key or verifier.
 type LabelKey struct{ ks Keys }
 
-func NewLabelKey(reqPub []byte) LabelKey {
+func NewLabelKey(reqPub []byte) (LabelKey, error) {
 	var lk LabelKey
+	if len(reqPub) != 32 {
+		return lk, ErrMalformed
+	}
 	copy(lk.ks.meta[:], expand(reqPub, nil, "repass/v1/request-label", 32))
-	return lk
+	return lk, nil
 }
 
 // Seal encrypts a label in the meta envelope format.

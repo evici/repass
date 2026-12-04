@@ -15,9 +15,11 @@ import (
 	"net/mail"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/acme/autocert"
@@ -286,12 +288,35 @@ func newServer(cfg config, handler http.Handler) (*http.Server, error) {
 	return srv, nil
 }
 
-// serve accepts connections on ln, over TLS when srv has a TLS config.
-func serve(srv *http.Server, ln net.Listener) error {
-	if srv.TLSConfig != nil {
-		return srv.ServeTLS(ln, "", "")
+// shutdownGrace is how long in-flight requests (e.g. a 4 MiB upload part) get
+// to finish after SIGTERM before their connections are closed.
+var shutdownGrace = 25 * time.Second
+
+// serve accepts connections on ln, over TLS when srv has a TLS config, until
+// ctx is done. It then stops accepting and waits up to shutdownGrace for
+// in-flight requests; any still running then are cut off.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
+	errc := make(chan error, 1)
+	go func() {
+		if srv.TLSConfig != nil {
+			errc <- srv.ServeTLS(ln, "", "")
+		} else {
+			errc <- srv.Serve(ln)
+		}
+	}()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
 	}
-	return srv.Serve(ln)
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	err := srv.Shutdown(sctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		log.Printf("requests still running after %v were cut off", shutdownGrace)
+		return srv.Close()
+	}
+	return err
 }
 
 // serveMetrics serves m on /metrics at addr until the process ends.
@@ -353,6 +378,14 @@ func sweep(ctx context.Context, st sweeper, now time.Time, emit func(events.Even
 }
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop() // a second Ctrl-C or SIGTERM kills the process at once
+	}()
+	// Background work outlives ctx, so events from requests that finish during
+	// the shutdown grace period are still delivered.
+	bg, stopBackground := context.WithCancel(context.Background())
 	cfg, err := parseConfig(os.Args[1:], os.Getenv)
 	if err != nil {
 		log.Fatal(err)
@@ -380,15 +413,15 @@ func main() {
 	}
 	if cfg.webhookURL != "" {
 		wh := notify.NewWebhook(cfg.webhookURL, cfg.webhookSecret)
-		go wh.Run(context.Background())
+		go wh.Run(bg)
 		emit = events.Fanout(emit, wh.Emit)
 	}
-	startMailer(context.Background(), &cfg)
+	startMailer(bg, &cfg)
 	handler, err := newHandler(cfg, st, assets, time.Now, emit)
 	if err != nil {
 		log.Fatal(err)
 	}
-	go sweepEvery(context.Background(), st, time.Minute, emit)
+	go sweepEvery(bg, st, time.Minute, emit)
 	srv, err := newServer(cfg, handler)
 	if err != nil {
 		log.Fatal(err)
@@ -398,5 +431,12 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("repass-server listening on %s (TLS %v)", srv.Addr, srv.TLSConfig != nil)
-	log.Fatal(serve(srv, ln))
+	if err := serve(ctx, srv, ln); err != nil {
+		log.Fatal(err)
+	}
+	stopBackground()
+	if err := st.Close(); err != nil {
+		log.Fatal(err)
+	}
+	log.Print("repass-server stopped")
 }

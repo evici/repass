@@ -172,6 +172,11 @@ const PKCS8_X25519 = fromHex('302e020100300506032b656e04220420')
 export async function generateRequestKeyPair(): Promise<{ privateKey: Bytes; publicKey: Bytes }> {
   const kp = (await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])) as CryptoKeyPair
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey))
+  // Only the bare RFC 8410 form is this prefix plus 32 bytes; refuse any other
+  // rather than put a wrong key into the inbox link.
+  if (pkcs8.length !== PKCS8_X25519.length + 32 || PKCS8_X25519.some((b, i) => pkcs8[i] !== b)) {
+    throw new Error('envelope: unexpected PKCS#8 export')
+  }
   return {
     privateKey: pkcs8.slice(PKCS8_X25519.length),
     publicKey: new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)),
@@ -218,14 +223,16 @@ export interface LabelKey {
 }
 
 export async function labelKey(reqPub: Bytes): Promise<LabelKey> {
+  if (reqPub.length !== 32) throw new EnvelopeError('malformed')
   return { meta: await hkdf(reqPub, empty, 'repass/v1/request-label') }
 }
 
-export const sealLabel = (lk: LabelKey, plaintext: Bytes, nonce?: Bytes) => seal(lk.meta, 0, plaintext, nonce)
+export const sealLabel = (lk: LabelKey, plaintext: Bytes) => seal(lk.meta, 0, plaintext)
 export const openLabel = (lk: LabelKey, env: Bytes) => open(lk.meta, 0, env)
 
 /** What a responder presents to answer a request; the server stores its SHA-256. */
-export function respondProof(reqPub: Bytes): Promise<Bytes> {
+export async function respondProof(reqPub: Bytes): Promise<Bytes> {
+  if (reqPub.length !== 32) throw new EnvelopeError('malformed')
   return hkdf(reqPub, empty, 'repass/v1/request-respond')
 }
 
@@ -253,7 +260,8 @@ function unpad(p: Bytes): Bytes {
   return p.slice(0, i)
 }
 
-async function seal(key: Bytes, flags: number, plaintext: Bytes, nonce = random(NONCE_SIZE)): Promise<Bytes> {
+async function seal(key: Bytes, flags: number, plaintext: Bytes): Promise<Bytes> {
+  const nonce = random(NONCE_SIZE)
   const head = concat([VERSION, flags], nonce)
   return concat(head, await gcmSeal(await aesKey(key, 'encrypt'), nonce, pad(plaintext), head.slice(0, 2)))
 }
@@ -266,8 +274,8 @@ async function open(key: Bytes, flags: number, env: Bytes): Promise<Bytes> {
   return unpad(plain)
 }
 
-/** Pads and encrypts a meta envelope. nonce is for test vectors only. */
-export const sealMeta = (ks: Keys, plaintext: Bytes, nonce?: Bytes) => seal(ks.meta, ks.flags, plaintext, nonce)
+/** Pads and encrypts a meta envelope. */
+export const sealMeta = (ks: Keys, plaintext: Bytes) => seal(ks.meta, ks.flags, plaintext)
 export const openMeta = (ks: Keys, env: Bytes) => open(ks.meta, ks.flags, env)
 
 // ---- file stream: header = version | prefix(7); chunks of CHUNK_SIZE plaintext,
@@ -284,9 +292,9 @@ function chunkNonce(header: Bytes, counter: number, last: boolean): Bytes {
 
 const MAX_COUNTER = 0xffffffff
 
-/** Encrypts a plaintext byte stream into a file stream. prefix is for test vectors only. */
-export function encryptStream(ks: Keys, prefix = random(HEADER_SIZE - 1)): TransformStream<Bytes, Bytes> {
-  const header = concat([VERSION], prefix)
+/** Encrypts a plaintext byte stream into a file stream. */
+export function encryptStream(ks: Keys): TransformStream<Bytes, Bytes> {
+  const header = concat([VERSION], random(HEADER_SIZE - 1))
   const key = aesKey(ks.file, 'encrypt')
   const buf = new Uint8Array(CHUNK_SIZE)
   let len = 0
@@ -370,6 +378,6 @@ export function streamSize(n: number): number {
 }
 
 /** Encrypts a File or Blob as a stream, never reading it whole into memory (R8.7). */
-export function encryptFile(ks: Keys, file: Blob, prefix?: Bytes): ReadableStream<Bytes> {
-  return (file.stream() as ReadableStream<Bytes>).pipeThrough(encryptStream(ks, prefix))
+export function encryptFile(ks: Keys, file: Blob): ReadableStream<Bytes> {
+  return (file.stream() as ReadableStream<Bytes>).pipeThrough(encryptStream(ks))
 }

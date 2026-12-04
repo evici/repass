@@ -4,6 +4,7 @@ import * as api from './api'
 import {
   type Bytes,
   fromB64,
+  type Keys,
   generateRequestKeyPair,
   importPrivateKey,
   labelKey,
@@ -91,9 +92,18 @@ export async function respond(input: {
   }
 }
 
-/** Opens and decrypts a request's answer, consuming it. Throws api.ApiError or UndecryptableError. */
+/** Thrown when an answer's key is unusable (e.g. a low-order point); the answer is not opened. */
+export class BadAnswerError extends Error {}
+
+/** Opens and decrypts a request's answer, consuming it. Throws api.ApiError, BadAnswerError, or UndecryptableError. */
 export async function openAnswer(id: string, reqPriv: Bytes, manageToken: string, ephPub: string): Promise<Revealed> {
-  const ks = await requesterKeys(await importPrivateKey(reqPriv), fromB64(ephPub))
+  const req = await importPrivateKey(reqPriv)
+  let ks: Keys
+  try {
+    ks = await requesterKeys(req, fromB64(ephPub))
+  } catch {
+    throw new BadAnswerError()
+  }
   const res = await api.openRequest(id, manageToken, verifiers(ks))
   return decryptOpened(id, ks, res)
 }
