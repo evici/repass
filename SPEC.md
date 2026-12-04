@@ -1,6 +1,6 @@
 # repass: specification (v1)
 
-Status: proposed. The cryptographic format is implemented in `internal/envelope` and pinned by `testdata/vectors/envelope.json`. Implementation progress is tracked in PLAN.md.
+Status: proposed. The cryptographic format is implemented in `internal/envelope` and pinned by `testdata/vectors/envelope.json`.
 
 ## Intent
 
@@ -111,7 +111,7 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 
 ## Requirements and scenarios
 
-Each requirement lists its scenarios. The acceptance oracle is the test named in PLAN.md's evidence map.
+Each requirement lists its scenarios. The acceptance oracle for each is an automated test (Go, vitest, or Playwright e2e).
 
 **R1 Zero-knowledge storage.** The server never receives K, the password, the plaintext, or the file name.
 - R1.1 Create and open a text secret while recording every request body and URL sent to the server. None contains K, the password, or the plaintext.
@@ -199,7 +199,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 - **D1 (wire format).** Use WebCrypto AES-256-GCM with HKDF, fixed Argon2id parameters, STREAM-style chunking, and a server-side verifier.
   - Why: no OpenPGP. Fixed KDF costs remove the DoS risk from sender-chosen parameters. The verifier stops someone who has only the id from burning a one-time secret, and it lets a wrong password fail without consuming the secret. The key verifier lets the server cap online password guessing (10 per secret) without giving id-holders a way to burn secrets. Padding hides the exact text and file-name lengths.
   - Tradeoff: any format change needs a new version byte and has to keep decrypting v1.
-  - Gate: an independent review before T2 starts (see PLAN.md).
+  - Gate: an independent review of the format before the TS client was built (done 2026-12-04). A cross-vendor review is still required before the public release.
 - **D2.** Storage is SQLite (modernc, pure Go, no CGO) plus files on local disk under `--data-dir`, behind a `store` interface. Single instance.
 - **D3.** File uploads use sequential parts of about 4 MiB rather than a streaming request body. Streaming fetch request bodies are not supported in Firefox or Safari.
 
