@@ -26,6 +26,7 @@ type streamWriter struct {
 	counter uint32
 	buf     []byte // pending plaintext, at most ChunkSize
 	closed  bool
+	err     error // result of the final flush, returned by every Close
 }
 
 // NewWriter returns a writer that encrypts a file stream into w. Close must be
@@ -86,11 +87,11 @@ func (sw *streamWriter) Write(p []byte) (int, error) {
 }
 
 func (sw *streamWriter) Close() error {
-	if sw.closed {
-		return nil
+	if !sw.closed {
+		sw.closed = true
+		sw.err = sw.flush(true)
 	}
-	sw.closed = true
-	return sw.flush(true)
+	return sw.err
 }
 
 type streamReader struct {

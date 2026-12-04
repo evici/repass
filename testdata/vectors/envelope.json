@@ -1,5 +1,5 @@
 {
-  "comment": "repass envelope v1 test vectors; see SPEC.md. All randomness is fixed via the *_hex nonce fields.",
+  "comment": "repass envelope v1 test vectors; see SPEC.md. All randomness is fixed via the *_hex nonce fields. Meta plaintexts are shown unpadded; the envelopes contain the padded form.",
   "stream_plaintext": "byte i of the plaintext is i % 251",
   "keys": [
     {
@@ -7,14 +7,28 @@
       "password": "",
       "meta_key_hex": "6ca5186f0f2a4a53396b343a6083cdb6ed45869cf41b550e1469c70c2b6247b3",
       "file_key_hex": "7496ebb08b9d5aee383d67bde854beb9487939f5c9d71fbaa17a40dd1ad8a026",
-      "verifier_hex": "12a25ad12fb5970441d9e73c6c81b1fb19bef27b94b07376bbed3d4812cb4a08"
+      "verifier_hex": "12a25ad12fb5970441d9e73c6c81b1fb19bef27b94b07376bbed3d4812cb4a08",
+      "key_verifier_hex": "fe857f6ba725bcd3dfa3eaf568d83d6adca3e6621d9910c1649295c2d3534b57"
     },
     {
       "key_string": "ESAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_",
       "password": "correct horse battery staple",
       "meta_key_hex": "67b44d8fa939598e36627fec80ff4341f5933176fff17737ade12bcf0b4c7a84",
       "file_key_hex": "425d5ea5b4f86c097a5438edb497b1d80cee9a9ab2042d147602951721cd5cf4",
-      "verifier_hex": "a90b50b457869743387ac429904ada4c1fe776e2ea7b4ef230a076d65fe7909e"
+      "verifier_hex": "a90b50b457869743387ac429904ada4c1fe776e2ea7b4ef230a076d65fe7909e",
+      "key_verifier_hex": "2eaf8ceb418d87f0cdd2d59fba55b2df5b8208e43467a4e4e018046588224b40",
+      "argon2_salt_hex": "f8170110551e9031f977e34f6883f252",
+      "argon2_output_hex": "3b387a003e978160cc6594739e2d8ba11d0c09629e9066f5c86c548d31a1e2e7"
+    },
+    {
+      "key_string": "EUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f",
+      "password": "pässwörd ✓",
+      "meta_key_hex": "2803bbbec4d10e7f3bd27f377687b91248823e1a08a8f45f0293637041e52d2d",
+      "file_key_hex": "22f39ba920667aab2f1a1c19e1d1b5a9d1f62fa0d3df422b1506ffc5060989cc",
+      "verifier_hex": "e5616057cc884c8d44d74325ce7356dac184ec38809b30f5cb75cb28e5062b41",
+      "key_verifier_hex": "f2300a37ac68038a5549bf16bdf74c7e723a8edacf4a27cd41d0fcf81fe54d60",
+      "argon2_salt_hex": "99a13455ea918c5b0fbe719d684a4ed1",
+      "argon2_output_hex": "9c6d6533cc716fc5bd5068555522ece1689bc57967b6cb97a2d5fdbcd0cdfc02"
     }
   ],
   "meta": [
@@ -23,14 +37,21 @@
       "password": "",
       "nonce_hex": "6465666768696a6b6c6d6e6f",
       "plaintext": "{\"k\":\"text\",\"text\":\"hunter2 ✓\"}",
-      "envelope_hex": "01006465666768696a6b6c6d6e6f04972bf61cf3dced120c2c4c1dc8f59118e8f279fc51da718f80656ea5c2bb2a3501cc968e0c3b635080fdbb62c2016f94"
+      "envelope_hex": "01006465666768696a6b6c6d6e6f04972bf61cf3dced120c2c4c1dc8f59118e8f279fc51da718f80656ea5c2bb2a35157b710bc42df425d71e976a304af4ca8b628218cd0ac63522fb5f6419efa67afb7dfe759950de83091f60e5d986eb8d52b099193dd201630a176d0e11e141d9bb68984f0b13a9e3a86a0f3240b7bffa9e30a466fef7d6ff270786732a410035c3bae5e4910891ceed62ae59c0d3805964fee0ebcb432ebf4032254996e7c002d275da559ce8b2f6b62dd03cd3f61d467b9b2645cec2075f2fd5d0ed65559781d4a2c02e2ae6d0d22b0e69feb603aaf5ec7da449d709b6a9c561f6da67fbb05a7f6491163088dfb7e4b6930c75897ce54c9cc6059bbb331ce60d891742e1e1e9ffa1468e6b16394c30ea23738317f7"
     },
     {
       "key_string": "ESAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_",
       "password": "correct horse battery staple",
       "nonce_hex": "6465666768696a6b6c6d6e6f",
       "plaintext": "{\"k\":\"text\",\"text\":\"hunter2 ✓\"}",
-      "envelope_hex": "01016465666768696a6b6c6d6e6f01a4ff5b737912651360cde4c569177d2cb7cd33a6e80665efc38adcc25421944bc613ee37b6b60f7194d20c2fc7a87ba8"
+      "envelope_hex": "01016465666768696a6b6c6d6e6f01a4ff5b737912651360cde4c569177d2cb7cd33a6e80665efc38adcc25421944b3b23348d94450dd76bd59137f820722a94e03bc6f0e31db15bac15e028671e97f652b6bca9aa12f1cbb69d631b1c80a33a020d20c82dc76e850225dade70377db221520aeaa0a821dcf51b77ae588be5f4785d6ec5b100d02033346361cb18f18b6787e18a331d3e124db71540072e12e0bb67261396165775663f230c043f021d26ab39d1d87e2e0c8d5d9dc8975945c5ad0eb0d70f4bfd14e0362ae18cb0045c4cd803d3e69b9b6331c7d95955d70ffb92b3215252af5b8d52c7bcd31cb417b42c0631bbe7cd1658bf0946e8c9713cc5a51dc95bc31ea2775208159db0cd2a7d67a192bf1703ee7125ffeef80dda"
+    },
+    {
+      "key_string": "EUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f",
+      "password": "pässwörd ✓",
+      "nonce_hex": "6465666768696a6b6c6d6e6f",
+      "plaintext": "{\"k\":\"text\",\"text\":\"hunter2 ✓\"}",
+      "envelope_hex": "01016465666768696a6b6c6d6e6f3583306bd3d9876afe06acb4c3f126979f2e9a060782d152f45f42703c634b784aa994cf5d8be5242af349bc51c0b12fa1dba5c163ba88b2adb8ce0d6035ea79e78e4fe71ea6a0c6a5285cc3e8f24607218cf0c4045b5843f09d6dfd6da396b11359b0f0b5e8e61d122c0b7b6521404444fb5a122581660efbdb1383f9470e745cbe43e2304468653d992c59daf57cf44d49def7a82a65fca5492b8b2fc372daf053602fde7b4f03c69699b184dff9344a40c15ed147198eb4170140f001ced8e76e8d7f6842462b364aaa190934b7c82c99beaffc124f603319433d1360ed222e4284823d7cd3daff3d5e80124e72e5beaa0d1f045443bf0cee45301960e78096accbe1a58b7a1c4815cd2ead903fe6"
     }
   ],
   "streams": [
@@ -102,6 +123,30 @@
       "size": 100,
       "ciphertext_sha256_hex": "5893c06cabcf368cd23b9665dc6d8a1beae6d96657cbe6f1b48a37674f5e4133",
       "ciphertext_hex": "01c8c9cacbcccdce7ca0789bdbc5069ab2019e73479bc8c91e06035c6e756a47e44eba45fbf3e313d60567ed9e27147c102044aeba52d5593e52bfe7d0bc523c0f9d250165564bf859aa63d0bba6b13784af9354785ecf59344bae585824b0f17f7924de9cec0ce363c567b67ed3530535bb65588ae4df7f5363ed4d"
+    },
+    {
+      "key_string": "EUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f",
+      "password": "pässwörd ✓",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 0,
+      "ciphertext_sha256_hex": "272c14b37278a7a6ae32243e7c0472dd1de5038d77136d561f944a127692a561",
+      "ciphertext_hex": "01c8c9cacbcccdceb09745e69f84285d226ccfa90e0e6ca7"
+    },
+    {
+      "key_string": "EUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f",
+      "password": "pässwörd ✓",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 1,
+      "ciphertext_sha256_hex": "a1b1354482db0ceed584bced537356d916626395572242ff11c840221c7d91ee",
+      "ciphertext_hex": "01c8c9cacbcccdce8f5736b8e56a4e6bd378425fdc9449e93e"
+    },
+    {
+      "key_string": "EUBBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f",
+      "password": "pässwörd ✓",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 100,
+      "ciphertext_sha256_hex": "eb756d19bb9cc077cb26f157b351b76e807a5b53b3e657af1ae39186d9f00800",
+      "ciphertext_hex": "01c8c9cacbcccdce8fddd6308c57961873e6f5a2260b2f518625ff6682e542fb0338eae67f7d3bf94a34a7266f974d0d28e49c335efbe381332175ac314c3ce9425937659dbe06c86e8a3919da027808a05f5d7baf7f2eaf3350539cae951931665cef40a8bf8916ae61009bac6c41b0ff3fe006608a6b1084b948b5"
     }
   ],
   "request": {
@@ -109,17 +154,21 @@
     "req_pub_hex": "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c",
     "eph_priv_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
     "eph_pub_hex": "5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67b",
+    "shared_hex": "a84dc7c3c8f058b1b2dc4cd1e9b5dc0a7987f88b6a9564cde3391fc421159e77",
+    "k_hex": "a95c7a63c04b49c3b1ddefccd5d4a448c22d6d52d99a35926ba8e2f778e2d6e0",
     "meta_key_hex": "585d54c843e600f25e580c2defec304b8a2d0a6db475efa02a3a622ea6b3a4f5",
     "file_key_hex": "5d180484cee4b409d5050a4399ae4f0fec1637a10f749ae400471a8641f5ea68",
     "verifier_hex": "0825e3fcd21f7afbe67e2ce2891e0c4f47447585d9f299fdf07f1f79f5f69abb",
+    "key_verifier_hex": "1ad8c2c4d4fddbbbb7c4edf7f8b63897101c61ed4e064d16fc862c12d2dfedc7",
+    "respond_proof_hex": "5dfb9757430253cf1e58c47b4ebd0c4fd35346d62dc8865d3b004ee0a1e17f49",
     "nonce_hex": "969798999a9b9c9d9e9fa0a1",
     "plaintext": "{\"k\":\"text\",\"text\":\"the answer\"}",
-    "envelope_hex": "0100969798999a9b9c9d9e9fa0a1e7a1856b6d7333a5acdbf0a182688d59e1c78d73d77a1e9ea4d2bb7fd84b2866449e4c3039117af3dd62168ecddcd6b8",
+    "envelope_hex": "0100969798999a9b9c9d9e9fa0a1e7a1856b6d7333a5acdbf0a182688d59e1c78d73d77a1e9ea4d2bb7fd84b2866a0a3d049109bad09e5399cecb12dd4c0e4f800e8103f2d20c80c171724f0ea3b91909b6db6c0f11f5e84912cb5cabffb1f4d544ebb0635261ed8f7055e03176e1f41a1eb220d96b62263c48d66113a91fd479d66dd441a6d4e3bed3441269479e2a0f0fe2d9e67f28981c67c8d79d5574bb0afc11a7bf0b41b315de35d6aa1e6686a40f937c6af9f29f559a4ba21404bf05e5c38f2de8fe8ca42501dcbc0b4b61bd9695c44b8ad021abed11983dd9fb69ee439b6834c7ae9688ba220e781f52485515bae13cd1b5e8e2f396c67db2d376edd895fe9b9f3fdc74f1bee90b642e15cea3112eec2bf3e5d40a385d9f3befa",
     "label": {
       "nonce_hex": "aaabacadaeafb0b1b2b3b4b5",
       "plaintext": "Production DB password",
       "meta_key_hex": "6db5c8829f4535d9cbb519670d814d906991a4f77f7ba589e5e5726565bfb133",
-      "envelope_hex": "0100aaabacadaeafb0b1b2b3b4b58129fb89d27d3054d456fbb6fa993a525c273fb618a9659502801d605fcd7185facfdaab6a42"
+      "envelope_hex": "0100aaabacadaeafb0b1b2b3b4b58129fb89d27d3054d456fbb6fa993a525c273fb618a99b447ad9968b07a36417134fcb4bb4a8ac721f024b0bbe25eb25f6c636447829db96c3a023fd024bc9ac5dc156adda151e7aad4d99946a1132814a5b2297b345cf1ea468581fdea77e8aacc9e6c05715dd4e45cd7c322087d3fc34f9b07daf05c9e161fdc5cfd25bb1865cf38001dfe0b66535c148f6612f3c67d736a69ccdaa730134c0b2d450e13650190999f96afa5f74e51aeed71e1229555d8c4db6e8ecb4f0f17895ad0efa2fb44394ddcf7ece48f4a598f2489e08901ea025e7ea75aea7c65ce689ed5a0917d34d24436b62b5248e1eb76de85e646953d69ec145f33b71bfa35fa9fe57152e6d3c3350b16e989a15ddabaca9a1c0cb38"
     }
   }
 }

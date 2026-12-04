@@ -9,6 +9,8 @@ import (
 	"flag"
 	"os"
 	"testing"
+
+	"golang.org/x/crypto/argon2"
 )
 
 // The vectors pin the v1 wire format for other implementations (the web
@@ -25,6 +27,10 @@ type keyVector struct {
 	MetaKeyHex  string `json:"meta_key_hex"`
 	FileKeyHex  string `json:"file_key_hex"`
 	VerifierHex string `json:"verifier_hex"`
+	KeyVerHex   string `json:"key_verifier_hex"`
+	// Intermediates, present only with a password.
+	SaltHex   string `json:"argon2_salt_hex,omitempty"`
+	Argon2Hex string `json:"argon2_output_hex,omitempty"`
 }
 
 type metaVector struct {
@@ -49,9 +55,13 @@ type requestVector struct {
 	ReqPubHex   string `json:"req_pub_hex"`
 	EphPrivHex  string `json:"eph_priv_hex"`
 	EphPubHex   string `json:"eph_pub_hex"`
+	SharedHex   string `json:"shared_hex"`
+	KHex        string `json:"k_hex"`
 	MetaKeyHex  string `json:"meta_key_hex"`
 	FileKeyHex  string `json:"file_key_hex"`
 	VerifierHex string `json:"verifier_hex"`
+	KeyVerHex   string `json:"key_verifier_hex"`
+	ProofHex    string `json:"respond_proof_hex"`
 	NonceHex    string `json:"nonce_hex"`
 	Plaintext   string `json:"plaintext"`
 	EnvelopeHex string `json:"envelope_hex"`
@@ -83,7 +93,7 @@ func seq(start, n int) []byte {
 func buildVectors(t *testing.T) vectors {
 	h := hex.EncodeToString
 	v := vectors{
-		Comment: "repass envelope v1 test vectors; see SPEC.md. All randomness is fixed via the *_hex nonce fields.",
+		Comment: "repass envelope v1 test vectors; see SPEC.md. All randomness is fixed via the *_hex nonce fields. Meta plaintexts are shown unpadded; the envelopes contain the padded form.",
 		Pattern: "byte i of the plaintext is i % 251",
 	}
 	inputs := []struct {
@@ -92,13 +102,21 @@ func buildVectors(t *testing.T) vectors {
 	}{
 		{Key{K: [32]byte(seq(0, 32))}, ""},
 		{Key{K: [32]byte(seq(32, 32)), Password: true}, "correct horse battery staple"},
+		// Passwords are the UTF-8 bytes of the NFC-normalised string.
+		{Key{K: [32]byte(seq(64, 32)), Password: true}, "p\u00e4ssw\u00f6rd \u2713"},
 	}
 	for _, in := range inputs {
 		ks, err := in.k.Derive([]byte(in.pw))
 		if err != nil {
 			t.Fatal(err)
 		}
-		v.Keys = append(v.Keys, keyVector{in.k.String(), in.pw, h(ks.meta[:]), h(ks.file[:]), h(ks.Verifier[:])})
+		kv := keyVector{KeyString: in.k.String(), Password: in.pw, MetaKeyHex: h(ks.meta[:]), FileKeyHex: h(ks.file[:]), VerifierHex: h(ks.Verifier[:]), KeyVerHex: h(ks.KeyVerifier[:])}
+		if in.k.Password {
+			salt := expand(in.k.K[:], nil, "repass/v1/salt", 16)
+			kv.SaltHex = h(salt)
+			kv.Argon2Hex = h(argon2.IDKey([]byte(in.pw), salt, argonTime, argonMemory, argonThreads, 32))
+		}
+		v.Keys = append(v.Keys, kv)
 
 		nonce := seq(100, 12)
 		plain := `{"k":"text","text":"hunter2 ✓"}`
@@ -141,13 +159,18 @@ func buildVectors(t *testing.T) vectors {
 	r := &v.Request
 	r.ReqPrivHex, r.ReqPubHex = h(req.Bytes()), h(req.PublicKey().Bytes())
 	r.EphPrivHex, r.EphPubHex = h(eph.Bytes()), h(eph.PublicKey().Bytes())
+	shared, _ := eph.ECDH(req.PublicKey())
+	r.SharedHex = h(shared)
+	r.KHex = h(expand(shared, append(eph.PublicKey().Bytes(), req.PublicKey().Bytes()...), "repass/v1/request", 32))
 	r.MetaKeyHex, r.FileKeyHex, r.VerifierHex = h(ks.meta[:]), h(ks.file[:]), h(ks.Verifier[:])
+	proof := RespondProof(req.PublicKey().Bytes())
+	r.KeyVerHex, r.ProofHex = h(ks.KeyVerifier[:]), h(proof[:])
 	r.NonceHex, r.Plaintext = h(seq(150, 12)), `{"k":"text","text":"the answer"}`
 	env, _ := ks.SealMeta(bytes.NewReader(seq(150, 12)), []byte(r.Plaintext))
 	r.EnvelopeHex = h(env)
-	lk := LabelKeys(req.PublicKey().Bytes())
-	r.Label.NonceHex, r.Label.Plaintext, r.Label.MetaKeyHex = h(seq(170, 12)), "Production DB password", h(lk.meta[:])
-	lenv, _ := lk.SealMeta(bytes.NewReader(seq(170, 12)), []byte(r.Label.Plaintext))
+	lk := NewLabelKey(req.PublicKey().Bytes())
+	r.Label.NonceHex, r.Label.Plaintext, r.Label.MetaKeyHex = h(seq(170, 12)), "Production DB password", h(lk.ks.meta[:])
+	lenv, _ := lk.Seal(bytes.NewReader(seq(170, 12)), []byte(r.Label.Plaintext))
 	r.Label.EnvelopeHex = h(lenv)
 	return v
 }

@@ -220,9 +220,9 @@ func TestRequestKeysAgree(t *testing.T) {
 	}
 }
 
-func TestLabelKeys(t *testing.T) {
+func TestLabelKey(t *testing.T) {
 	req, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	env, err := LabelKeys(req.PublicKey().Bytes()).SealMeta(rand.Reader, []byte("db password"))
+	env, err := NewLabelKey(req.PublicKey().Bytes()).Seal(rand.Reader, []byte("db password"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,10 +230,116 @@ func TestLabelKeys(t *testing.T) {
 		t.Fatal("label stored in clear")
 	}
 	other, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	if _, err := LabelKeys(other.PublicKey().Bytes()).OpenMeta(env); err == nil {
+	if _, err := NewLabelKey(other.PublicKey().Bytes()).Open(env); err == nil {
 		t.Fatal("label opened with another public key")
 	}
-	if got, err := LabelKeys(req.PublicKey().Bytes()).OpenMeta(env); err != nil || string(got) != "db password" {
-		t.Fatalf("OpenMeta = %q, %v", got, err)
+	if got, err := NewLabelKey(req.PublicKey().Bytes()).Open(env); err != nil || string(got) != "db password" {
+		t.Fatalf("Open = %q, %v", got, err)
+	}
+}
+
+type failAfter struct{ n int }
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	if f.n == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	f.n--
+	return len(p), nil
+}
+
+func TestCloseKeepsFinalFlushError(t *testing.T) {
+	w, err := mustKeys(t, "").NewWriter(rand.Reader, &failAfter{n: 1}) // header succeeds, final chunk fails
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte("x"))
+	if err := w.Close(); err == nil {
+		t.Fatal("first Close: want error")
+	}
+	if err := w.Close(); err == nil {
+		t.Fatal("second Close after failed flush returned nil")
+	}
+}
+
+// Meta plaintext is padded (0x80 then zeros) to max(256, next power of two
+// ≥ len+1), so the envelope reveals only the bucket.
+func TestMetaPaddedToBucket(t *testing.T) {
+	ks := mustKeys(t, "")
+	for plainLen, bucket := range map[int]int{0: 256, 1: 256, 255: 256, 256: 512, 511: 512, 512: 1024, 1000: 1024, 1024: 2048, 65535: 65536} {
+		plain := bytes.Repeat([]byte{0x80}, plainLen) // padding-like bytes must survive
+		if plainLen > 0 {
+			plain[plainLen-1] = 0
+		}
+		env, err := ks.SealMeta(rand.Reader, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(env) - 2 - 12 - 16; got != bucket {
+			t.Errorf("len %d: padded to %d, want %d", plainLen, got, bucket)
+		}
+		got, err := ks.OpenMeta(env)
+		if err != nil || !bytes.Equal(got, plain) {
+			t.Errorf("len %d: round trip = %d bytes, %v", plainLen, len(got), err)
+		}
+	}
+}
+
+// An authentic envelope with bad padding is rejected.
+func TestMetaBadPaddingFails(t *testing.T) {
+	ks := mustKeys(t, "")
+	for name, padded := range map[string][]byte{
+		"no marker":   make([]byte, 256),
+		"empty":       {},
+		"marker 0x01": append([]byte("x\x01"), make([]byte, 254)...),
+	} {
+		env := []byte{version, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+		env = gcm(ks.meta).Seal(env, env[2:14], padded, env[:2])
+		if _, err := ks.OpenMeta(env); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The key verifier depends only on K, so the server can tell a wrong key from
+// a wrong password.
+func TestKeyVerifier(t *testing.T) {
+	k, _ := NewKey(rand.Reader, true)
+	a, _ := k.Derive([]byte("right"))
+	b, _ := k.Derive([]byte("wrong"))
+	if a.KeyVerifier != b.KeyVerifier {
+		t.Fatal("key verifier depends on password")
+	}
+	if a.KeyVerifier == a.Verifier || a.KeyVerifier == [32]byte{} {
+		t.Fatal("key verifier not independent of verifier")
+	}
+	other, _ := NewKey(rand.Reader, true)
+	c, _ := other.Derive([]byte("right"))
+	if c.KeyVerifier == a.KeyVerifier {
+		t.Fatal("key verifier does not depend on K")
+	}
+	np := mustKeys(t, "")
+	if np.KeyVerifier == np.Verifier {
+		t.Fatal("no-password key verifier equals verifier")
+	}
+
+	req, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	eph, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	r1, _ := ResponderKeys(eph, req.PublicKey().Bytes())
+	r2, _ := RequesterKeys(req, eph.PublicKey().Bytes())
+	if r1.KeyVerifier != r2.KeyVerifier || r1.KeyVerifier == [32]byte{} {
+		t.Fatal("request key verifiers differ or are zero")
+	}
+}
+
+func TestRespondProof(t *testing.T) {
+	req, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	other, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	p := RespondProof(req.PublicKey().Bytes())
+	if p != RespondProof(req.PublicKey().Bytes()) || p == RespondProof(other.PublicKey().Bytes()) {
+		t.Fatal("respond proof not a function of req_pub")
+	}
+	if p == NewLabelKey(req.PublicKey().Bytes()).ks.meta {
+		t.Fatal("respond proof equals label key")
 	}
 }

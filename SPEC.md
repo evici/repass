@@ -26,6 +26,7 @@ Text and file secrets, one-time or readable until expiry, preset and custom expi
 - **Key string:** `base64url(header || K)`, 44 chars, where `header = (version << 4) | flags` (v1: `0x10`, or `0x11` when a password is required). It lives only in the URL fragment or is shared separately in split mode. The recipient therefore knows whether to prompt for a password before contacting the server.
 - **IKM:** `K` when there is no password, otherwise `K || Argon2id(password)`.
 - **Verifier:** `HKDF(IKM, "repass/v1/verifier")`. It proves to the server that the client holds the key and password, without revealing either. The server stores `SHA-256(verifier)`.
+- **Key verifier:** `HKDF(K, "repass/v1/key-verifier")`. It depends on K alone, so the server can tell a wrong key from a wrong password and count only wrong passwords. The server stores its SHA-256.
 - **Meta envelope:** a small encrypted blob holding either the text or the file metadata.
 - **File stream:** the chunked encrypted file body.
 - **Status token / manage token:** random 32-byte tokens in the creator's private link fragment. The server stores their SHA-256.
@@ -40,14 +41,18 @@ All binary values are base64url without padding when carried in JSON or URLs.
 - With password: `salt = HKDF-SHA256(K, salt=∅, info="repass/v1/salt", L=16)`, `P = Argon2id(password, salt, t=3, m=64 MiB, p=1, len=32)`, `IKM = K || P`.
   The salt derives from K rather than being stored, because the verifier must be computable before the server returns anything. K is random for every secret, so the salt is unique per secret.
   The Argon2 parameters are fixed by the format version. The sender cannot choose them, so a decryptor never runs attacker-chosen costs.
+  The password is the UTF-8 encoding of the NFC-normalised string, so the browser and CLI derive the same bytes.
+  Browsers run Argon2 in a short-lived worker that is terminated after derivation, because its 64 MiB of WASM memory cannot be released any other way.
 - `K_meta = HKDF-SHA256(IKM, salt=∅, info="repass/v1/meta")`
 - `K_file = HKDF-SHA256(IKM, salt=∅, info="repass/v1/file")`
 - `verifier = HKDF-SHA256(IKM, salt=∅, info="repass/v1/verifier")`
+- `key_verifier = HKDF-SHA256(K, salt=∅, info="repass/v1/key-verifier")`, from K even when a password is set
 
 **Meta envelope**
 - Layout: `0x01 | flags(1) | nonce(12) | AES-256-GCM ciphertext+tag`. Flags must equal the key string's flags.
 - AAD is the first 2 bytes.
 - The plaintext is UTF-8 JSON, either `{"k":"text","text":"…"}` or `{"k":"file","name":"…","type":"…","size":N}`.
+- Before encryption the plaintext is padded: append `0x80`, then zeros, up to `max(256, the next power of two ≥ len+1)` bytes. The envelope therefore reveals only that size bucket. Decryption strips trailing zeros and requires the `0x80` marker.
 
 **File stream**
 - Layout: `0x01 | nonce_prefix(7)`, followed by chunks.
@@ -63,13 +68,15 @@ All binary values are base64url without padding when carried in JSON or URLs.
   2. computes `shared = X25519(eph_priv, req_pub)`;
   3. derives `K = HKDF-SHA256(shared, salt = eph_pub || req_pub, info="repass/v1/request")`;
   4. encrypts with the formats above, with `K` as the link key.
-- The request label key is `HKDF-SHA256(req_pub, salt=∅, info="repass/v1/request-label")`. The server never sees `req_pub`.
+- The request label key is `HKDF-SHA256(req_pub, salt=∅, info="repass/v1/request-label")`. The label is sealed and padded like a meta envelope. The server never sees `req_pub`.
+- The respond proof is `HKDF-SHA256(req_pub, salt=∅, info="repass/v1/request-respond")`. The requester registers it at creation and the server stores its SHA-256. A response must present it, so someone with only the request id cannot answer it first.
 
 **URLs (paths, no hash routing)**
 - Secret: `/s/<id>#<key string>`. In split mode the link is `/s/<id>` and the key is sent separately.
 - Status: `/status/<id>#<status_token>`
 - Request, responder link: `/r/<id>#<req_pub>`
 - Request, requester inbox link: `/r/<id>/inbox#<req_priv>.<manage_token>`
+- `req_pub` and `req_priv` are the raw 32-byte X25519 keys. WebCrypto cannot import a raw private key, so the browser imports it as PKCS#8: the fixed prefix `302e020100300506032b656e04220420` followed by the 32 bytes.
 
 ## HTTP API v1
 
@@ -78,17 +85,17 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 | Method & path | Auth | Purpose |
 |---|---|---|
 | `GET /api/config` | none | Limits, expiry presets, custom-expiry policy, auth state, enabled features |
-| `POST /api/secrets` | create-gate | `{expires_in, one_time, meta, verifier, file_size?, notify?}` → `201 {id, status_token, upload_token?}` |
+| `POST /api/secrets` | create-gate | `{expires_in, one_time, meta, verifier, key_verifier, file_size?, notify?}` → `201 {id, status_token, upload_token?}`. `expires_in` is in seconds; `one_time` defaults to true |
 | `PUT /api/secrets/{id}/file/{part}` | `Authorization: Upload <token>` | Append the next sequential part (≤ 4 MiB + overhead) |
 | `POST /api/secrets/{id}/file/complete` | Upload token | Seals the upload; the declared size must match |
-| `POST /api/secrets/{id}/open` | `{verifier}` | → `{meta, one_time, file_size?, download_token?}`; consumes one-time secrets |
+| `POST /api/secrets/{id}/open` | `{key_verifier, verifier}` | → `{meta, one_time, file_size?, download_token?}`; consumes one-time secrets |
 | `GET /api/secrets/{id}/file` | `Authorization: Download <token>` | Streams the ciphertext file |
 | `GET /api/secrets/{id}/status` | `X-Status-Token` | `{state, created_at, expires_at, opened_at, open_count, one_time, has_file}` |
 | `DELETE /api/secrets/{id}` | `X-Status-Token` | Burn |
-| `POST /api/requests` | create-gate | `{expires_in, label?, notify?}` → `201 {id, manage_token}` |
+| `POST /api/requests` | create-gate | `{expires_in, respond_proof, label?, notify?}` → `201 {id, manage_token}` |
 | `GET /api/requests/{id}` | none | `{label?, expires_at, state}` for the responder |
-| `POST /api/requests/{id}/response` | none | `{eph_pub, meta, verifier, file_size?}` → `{upload_token?}`; accepted once |
-| `POST /api/requests/{id}/open` | `X-Manage-Token` + `{verifier}` | Same response as secret open, plus `eph_pub` |
+| `POST /api/requests/{id}/response` | `respond_proof` in body | `{respond_proof, eph_pub, meta, verifier, key_verifier, file_size?}` → `{upload_token?}`; accepted once |
+| `POST /api/requests/{id}/open` | `X-Manage-Token` + `{key_verifier, verifier}` | Same response as secret open, plus `eph_pub` |
 | `GET /api/requests/{id}/status` / `DELETE` | `X-Manage-Token` | Status / burn |
 | `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` | n/a | OIDC (authorization code with PKCE) |
 | `GET /healthz` | none | Liveness |
@@ -109,7 +116,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 
 **R2 Text secrets.**
 - R2.1 Create `"hunter2"` with 1h expiry. Opening the link shows `"hunter2"`.
-- R2.2 A meta envelope larger than `--max-text-bytes` (default 65,536) returns `413` and nothing is stored.
+- R2.2 A meta envelope whose padded plaintext (the envelope minus 30 bytes) is larger than `--max-text-bytes` (default 65,536, minimum 256) returns `413` and nothing is stored.
 - R2.3 A malformed envelope (bad version or too short) returns `400`.
 
 **R3 One-time vs until-expiry.**
@@ -125,12 +132,12 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 
 **R5 Optional password.**
 - R5.1 With a password, the correct password decrypts.
-- R5.2 A wrong password returns `403`, does not consume a one-time secret, and allows a retry.
+- R5.2 A wrong password returns `403 wrong_password`, does not consume a one-time secret, and allows a retry. The 10th wrong password for a secret burns it.
 - R5.3 The Argon2 parameters are not read from the envelope; the format version fixes them.
 
 **R6 Link/key split.**
 - R6.1 In split mode the UI shows the link and key separately. Opening the bare link prompts for the key, and the correct key decrypts.
-- R6.2 A wrong key returns `403` and does not consume the secret.
+- R6.2 A wrong key returns `403 wrong_key`, does not consume the secret, and does not count toward the R5.2 limit. Someone holding only the bare link can therefore tell (403 vs 404) whether a secret is still unopened, but cannot burn it.
 
 **R7 Reveal gate.** Loading `/s/<id>` makes no request to `/open` until the recipient clicks Reveal. A link-preview bot that GETs the page does not consume the secret.
 
@@ -141,7 +148,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 - R8.4 A pending upload is not openable. An upload not completed within 1h is swept.
 - R8.5 One-time file: open issues a download token valid for 15 min. The file is deleted after one full download or when the token expires, whichever comes first.
 - R8.6 Tampered, truncated, or reordered ciphertext makes client decryption fail with an error, never partial output.
-- R8.7 Encryption and decryption run in a Web Worker. Encrypting a 100 MiB file adds no more than 32 MiB to the worker's peak memory beyond the file's Blob.
+- R8.7 Encryption and decryption run in a Web Worker. Encrypting a 100 MiB file adds no more than 32 MiB to the worker's peak memory beyond the file's Blob. Password derivation runs in its own short-lived worker and is excluded from this budget.
 
 **R9 Status page and burn.**
 - R9.1 The status link shows the state, created and expiry times, and opened time.
@@ -187,7 +194,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 ## Decisions
 
 - **D1 (wire format).** Use WebCrypto AES-256-GCM with HKDF, fixed Argon2id parameters, STREAM-style chunking, and a server-side verifier.
-  - Why: no OpenPGP. Fixed KDF costs remove the DoS risk from sender-chosen parameters. The verifier stops someone who has only the id from burning a one-time secret, and it lets a wrong password fail without consuming the secret.
+  - Why: no OpenPGP. Fixed KDF costs remove the DoS risk from sender-chosen parameters. The verifier stops someone who has only the id from burning a one-time secret, and it lets a wrong password fail without consuming the secret. The key verifier lets the server cap online password guessing (10 per secret) without giving id-holders a way to burn secrets. Padding hides the exact text and file-name lengths.
   - Tradeoff: any format change needs a new version byte and has to keep decrypting v1.
   - Gate: an independent review before T2 starts (see PLAN.md).
 - **D2.** Storage is SQLite (modernc, pure Go, no CGO) plus files on local disk under `--data-dir`, behind a `store` interface. Single instance.

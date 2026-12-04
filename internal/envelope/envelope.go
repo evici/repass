@@ -77,10 +77,11 @@ func ParseKey(s string) (Key, error) {
 
 // Keys are the per-secret working keys derived from a Key (and password).
 type Keys struct {
-	flags    byte
-	meta     [32]byte
-	file     [32]byte
-	Verifier [32]byte // sent to the server to prove possession; never encrypts anything
+	flags       byte
+	meta        [32]byte
+	file        [32]byte
+	Verifier    [32]byte // sent to the server to prove possession; never encrypts anything
+	KeyVerifier [32]byte // like Verifier, but from K alone: tells a wrong key from a wrong password
 }
 
 // Derive computes the working keys. password must be non-empty exactly when
@@ -96,11 +97,12 @@ func (k Key) Derive(password []byte) (Keys, error) {
 		salt := expand(k.K[:], nil, "repass/v1/salt", 16)
 		ikm = append(ikm[:len(ikm):len(ikm)], argon2.IDKey(password, salt, argonTime, argonMemory, argonThreads, 32)...)
 	}
-	return deriveFrom(ikm, flags), nil
+	return deriveFrom(k.K[:], ikm, flags), nil
 }
 
-func deriveFrom(ikm []byte, flags byte) Keys {
+func deriveFrom(k, ikm []byte, flags byte) Keys {
 	ks := Keys{flags: flags}
+	copy(ks.KeyVerifier[:], expand(k, nil, "repass/v1/key-verifier", 32))
 	copy(ks.meta[:], expand(ikm, nil, "repass/v1/meta", 32))
 	copy(ks.file[:], expand(ikm, nil, "repass/v1/file", 32))
 	copy(ks.Verifier[:], expand(ikm, nil, "repass/v1/verifier", 32))
@@ -140,16 +142,35 @@ func requestKeys(priv *ecdh.PrivateKey, pub *ecdh.PublicKey, ephPub, reqPub []by
 		return Keys{}, ErrMalformed // low-order point
 	}
 	salt := append(append([]byte{}, ephPub...), reqPub...)
-	return deriveFrom(expand(shared, salt, "repass/v1/request", 32), 0), nil
+	k := expand(shared, salt, "repass/v1/request", 32)
+	return deriveFrom(k, k, 0), nil
 }
 
-// LabelKeys returns keys for sealing a secret request's label. Only holders of
-// the responder link (which carries reqPub) can read it.
-func LabelKeys(reqPub []byte) Keys {
-	ks := Keys{}
-	copy(ks.meta[:], expand(reqPub, nil, "repass/v1/request-label", 32))
-	return ks
+// RespondProof is what a responder presents to answer a secret request. The
+// server stores only its SHA-256, so answering needs the responder link
+// (which carries reqPub), not just the request id.
+func RespondProof(reqPub []byte) [32]byte {
+	return [32]byte(expand(reqPub, nil, "repass/v1/request-respond", 32))
 }
+
+// LabelKey seals a secret request's label. Only holders of the responder link
+// (which carries reqPub) can read it. It is a separate type from Keys because
+// it has no file key or verifier.
+type LabelKey struct{ ks Keys }
+
+func NewLabelKey(reqPub []byte) LabelKey {
+	var lk LabelKey
+	copy(lk.ks.meta[:], expand(reqPub, nil, "repass/v1/request-label", 32))
+	return lk
+}
+
+// Seal encrypts a label in the meta envelope format.
+func (lk LabelKey) Seal(rand io.Reader, plaintext []byte) ([]byte, error) {
+	return lk.ks.SealMeta(rand, plaintext)
+}
+
+// Open decrypts a label sealed by Seal.
+func (lk LabelKey) Open(env []byte) ([]byte, error) { return lk.ks.OpenMeta(env) }
 
 func gcm(key [32]byte) cipher.AEAD {
 	block, err := aes.NewCipher(key[:])
@@ -163,8 +184,36 @@ func gcm(key [32]byte) cipher.AEAD {
 	return aead
 }
 
-// SealMeta encrypts a meta envelope: version | flags | nonce(12) | ciphertext.
+// minPadded is the smallest padded meta plaintext; see pad.
+const minPadded = 256
+
+// pad appends 0x80 and zeros up to max(minPadded, next power of two ≥ len+1),
+// so the envelope reveals only a size bucket.
+func pad(p []byte) []byte {
+	n := minPadded
+	for n < len(p)+1 {
+		n *= 2
+	}
+	out := make([]byte, n)
+	copy(out, p)
+	out[len(p)] = 0x80
+	return out
+}
+
+func unpad(p []byte) ([]byte, bool) {
+	i := len(p) - 1
+	for i >= 0 && p[i] == 0 {
+		i--
+	}
+	if i < 0 || p[i] != 0x80 {
+		return nil, false
+	}
+	return p[:i], true
+}
+
+// SealMeta pads and encrypts a meta envelope: version | flags | nonce(12) | ciphertext.
 func (ks Keys) SealMeta(rand io.Reader, plaintext []byte) ([]byte, error) {
+	plaintext = pad(plaintext)
 	out := make([]byte, 2+12, 2+12+len(plaintext)+16)
 	out[0], out[1] = version, ks.flags
 	if _, err := io.ReadFull(rand, out[2:14]); err != nil {
@@ -182,5 +231,8 @@ func (ks Keys) OpenMeta(env []byte) ([]byte, error) {
 	if err != nil {
 		return nil, ErrDecrypt
 	}
-	return plain, nil
+	if plain, ok := unpad(plain); ok {
+		return plain, nil
+	}
+	return nil, ErrMalformed
 }
