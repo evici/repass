@@ -197,3 +197,112 @@ test('create validates length and custom expiry before sending', async ({ page }
   await page.getByRole('button', { name: 'Create secret link' }).click()
   await expect(page.getByLabel('Link', { exact: true })).toBeVisible()
 })
+
+/** The creator's private status link from the Created page. */
+const statusLink = (page: Page) => page.getByLabel(/Private status link/).inputValue()
+
+test('R9.1: the status page shows when a secret was opened; the token never leaves the fragment', async ({
+  page,
+  browser,
+}) => {
+  const sent: Request[] = []
+  page.on('request', (r) => sent.push(r))
+  const made = await createSecret(page, { text: 'watch me' })
+  const status = await statusLink(page)
+  expect(status).toMatch(/\/status\/[A-Za-z0-9_-]+#[A-Za-z0-9_-]{43}$/)
+  const token = new URL(status).hash.slice(1)
+
+  await page.goto(status)
+  await expect(page.getByText('Not opened yet')).toBeVisible()
+  await expect(page.getByText('Opened', { exact: true })).toHaveCount(0)
+  expect(page.url()).toBe(status) // the token stays, so the page can be bookmarked
+
+  const r = await recipient(browser, made.link)
+  await reveal(r.page)
+  await expect(revealedText(r.page)).toHaveValue('watch me')
+
+  await page.getByRole('button', { name: 'Refresh' }).click()
+  await expect(page.getByText('Opened', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Burn secret' })).toHaveCount(0)
+
+  const statusCalls = sent.filter((q) => q.url().includes('/status'))
+  expect(statusCalls.length).toBeGreaterThan(0)
+  for (const q of sent) expect(q.url().split('#')[0], q.url()).not.toContain(token)
+  for (const q of statusCalls.filter((c) => c.url().includes('/api/'))) {
+    expect(await q.headerValue('x-status-token')).toBe(token)
+  }
+})
+
+test('R9.2: burning a secret stops it from opening', async ({ page, browser }) => {
+  const made = await createSecret(page, { text: 'burn me' })
+  await page.goto(await statusLink(page))
+  await page.getByRole('button', { name: 'Burn secret' }).click()
+  await expect(page.getByText(/Nobody will be able to open it/)).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByText('Not opened yet')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Burn secret' }).click()
+  await page.getByRole('button', { name: 'Burn it' }).click()
+  await expect(page.getByText('Burned', { exact: true })).toBeVisible()
+  await expect(page.getByText('You burned this secret.')).toBeVisible()
+
+  const r = await recipient(browser, made.link)
+  await reveal(r.page)
+  await expect(r.page.getByText("This secret doesn't exist, was already viewed, or has expired.")).toBeVisible()
+})
+
+test('R9.3: a status link with a wrong token shows nothing about the secret', async ({ page }) => {
+  await createSecret(page, { text: 'private' })
+  const status = await statusLink(page)
+  await page.goto(status.replace(/#.*/, '#' + 'A'.repeat(43)))
+  await expect(page.getByText(/This status link isn't valid/)).toBeVisible()
+  await page.goto(status.replace(/#.*/, ''))
+  await expect(page.getByText(/This status link isn't valid/)).toBeVisible()
+})
+
+test('the status page shows wrong password attempts', async ({ page, browser }) => {
+  const made = await createSecret(page, { text: 'guarded', password: 'right one' })
+  const status = await statusLink(page)
+  const r = await recipient(browser, made.link)
+  await reveal(r.page)
+  await r.page.getByLabel('Password').fill('wrong one')
+  await reveal(r.page)
+  await expect(r.page.getByText(/^Wrong password\./)).toBeVisible()
+  await page.goto(status)
+  await expect(page.getByText('1 of 10')).toBeVisible()
+})
+
+test('the status page refreshes when the tab becomes visible', async ({ page, browser }) => {
+  const made = await createSecret(page, { text: 'focus me' })
+  await page.goto(await statusLink(page))
+  await expect(page.getByText('Not opened yet')).toBeVisible()
+  const r = await recipient(browser, made.link)
+  await reveal(r.page)
+  await expect(revealedText(r.page)).toHaveValue('focus me')
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByText('Opened', { exact: true })).toBeVisible()
+})
+
+test('a slow status response from before a burn does not overwrite it', async ({ page }) => {
+  await createSecret(page, { text: 'race me' })
+  await page.goto(await statusLink(page))
+  await expect(page.getByText('Not opened yet')).toBeVisible()
+
+  // The next status read is answered now (secret available) but delivered late.
+  let delayed: Promise<void> | undefined
+  await page.route('**/api/secrets/*/status', async (route) => {
+    if (delayed) return route.continue()
+    const response = await route.fetch()
+    delayed = new Promise((done) => setTimeout(done, 1500)).then(() => route.fulfill({ response }))
+    await delayed
+  })
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect.poll(() => delayed !== undefined).toBe(true)
+
+  await page.getByRole('button', { name: 'Burn secret' }).click()
+  await page.getByRole('button', { name: 'Burn it' }).click()
+  await expect(page.getByText('Burned', { exact: true })).toBeVisible()
+  await delayed
+  await page.waitForTimeout(200)
+  await expect(page.getByText('Burned', { exact: true })).toBeVisible()
+})

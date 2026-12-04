@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyField } from '@/components/CopyField'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { type CreatedSecret, secretURL } from '@/secrets'
+import { type CreatedSecret, secretURL, statusURL } from '@/secrets'
 
 export function Created({
   secret,
@@ -36,6 +36,10 @@ export function Created({
             <p className="text-sm text-muted-foreground">{t('created.linkOnlyHint')}</p>
           </>
         )}
+        <div className="grid gap-2">
+          <CopyField label={t('created.status')} value={statusURL(secret)} />
+          <p className="text-sm text-muted-foreground">{t('created.statusHint')}</p>
+        </div>
       </CardContent>
       <CardFooter>
         <Button variant="outline" onClick={onAnother}>

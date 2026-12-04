@@ -56,5 +56,9 @@ export async function revealSecret(id: string, key: Key, password: string): Prom
   return { kind: 'unsupported' }
 }
 
+/** The creator's private status link; the token stays in the fragment. */
+export const statusURL = (secret: CreatedSecret) =>
+  `${location.origin}/status/${encodeURIComponent(secret.id)}#${secret.statusToken}`
+
 export const secretURL = (id: string, key?: string) =>
   `${location.origin}/s/${encodeURIComponent(id)}${key ? `#${key}` : ''}`

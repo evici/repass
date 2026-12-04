@@ -51,7 +51,7 @@ All binary values are base64url without padding when carried in JSON or URLs.
 **Meta envelope**
 - Layout: `0x01 | flags(1) | nonce(12) | AES-256-GCM ciphertext+tag`. Flags must equal the key string's flags.
 - AAD is the first 2 bytes.
-- The plaintext is UTF-8 JSON, either `{"k":"text","text":"…"}` or `{"k":"file","name":"…","type":"…","size":N}`.
+- The plaintext is UTF-8 JSON, either `{"k":"text","text":"…"}` or `{"k":"file","name":"…","type":"…","size":N,"note":"…"?}`. A file secret carries one file and an optional text note; readers ignore unknown fields.
 - Before encryption the plaintext is padded: append `0x80`, then zeros, up to `max(256, the next power of two ≥ len+1)` bytes. The envelope therefore reveals only that size bucket. Decryption strips trailing zeros and requires the `0x80` marker.
 
 **File stream**
@@ -90,8 +90,8 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 | `POST /api/secrets/{id}/file/complete` | Upload token | Seals the upload; the declared size must match |
 | `POST /api/secrets/{id}/open` | `{key_verifier, verifier}` | → `{meta, one_time, file_size?, download_token?}`; consumes one-time secrets |
 | `GET /api/secrets/{id}/file` | `Authorization: Download <token>` | Streams the ciphertext file |
-| `GET /api/secrets/{id}/status` | `X-Status-Token` | `{state, created_at, expires_at, opened_at, open_count, one_time, has_file}` |
-| `DELETE /api/secrets/{id}` | `X-Status-Token` | Burn |
+| `GET /api/secrets/{id}/status` | `X-Status-Token` | `{state, created_at, expires_at, opened_at, open_count, one_time, has_file, failed_attempts, burn_reason?}`. Times are RFC 3339 UTC; `opened_at` is null until the first open; `burn_reason` is `creator` or `attempts` once burned |
+| `DELETE /api/secrets/{id}` | `X-Status-Token` | Burn → `204`. Idempotent: an opened, expired, or already burned secret is left as is and still returns `204` |
 | `POST /api/requests` | create-gate | `{expires_in, respond_proof, label?, notify?}` → `201 {id, manage_token}` |
 | `GET /api/requests/{id}` | none | `{label?, expires_at, state}` for the responder |
 | `POST /api/requests/{id}/response` | `respond_proof` in body | `{respond_proof, eph_pub, meta, verifier, key_verifier, file_size?}` → `{upload_token?}`; accepted once |
@@ -151,7 +151,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 - R8.7 Encryption and decryption run in a Web Worker. Encrypting a 100 MiB file adds no more than 32 MiB to the worker's peak memory beyond the file's Blob. Password derivation runs in its own short-lived worker and is excluded from this budget.
 
 **R9 Status page and burn.**
-- R9.1 The status link shows the state, created and expiry times, and opened time.
+- R9.1 The status link shows the state, created and expiry times, opened time, open count, wrong-password attempts, and why a secret was burned. It refreshes on load, when the tab becomes visible, and on demand. The token stays in the fragment, so the page can be bookmarked, and reaches the server only in a header.
 - R9.2 Burn removes the payload. A later open returns `404` and status reports `burned`.
 - R9.3 A wrong or missing status token returns `404`.
 

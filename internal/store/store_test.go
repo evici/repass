@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -155,7 +156,7 @@ func TestWrongPasswordLimitBurns(t *testing.T) {
 	_, err := s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	wantErr(t, err, ErrNotFound)
 	st, err := s.Status(ctx, c.ID, c.StatusToken, t0)
-	if err != nil || st.State != "burned" {
+	if err != nil || st.State != "burned" || st.BurnReason != "attempts" || st.FailedAttempts != MaxFailedAttempts {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "files", c.ID)); !errors.Is(err, os.ErrNotExist) {
@@ -368,11 +369,24 @@ func TestStatusAndBurn(t *testing.T) {
 	_, err = s.OpenSecret(ctx, c.ID, kver, ver, t0)
 	wantErr(t, err, ErrNotFound)
 	st, err := s.Status(ctx, c.ID, c.StatusToken, t0)
-	if err != nil || st.State != "burned" || !st.HasFile {
+	if err != nil || st.State != "burned" || st.BurnReason != "creator" || !st.HasFile {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "files", c.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("burned file still present: %v", err)
+	}
+}
+
+// Wrong passwords are visible on the status page; wrong keys are not counted.
+func TestStatusCountsWrongPasswords(t *testing.T) {
+	s, _ := openStore(t)
+	c := create(t, s, NewSecret{Meta: []byte("m")})
+	s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
+	s.OpenSecret(ctx, c.ID, kver, []byte("wrong"), t0)
+	s.OpenSecret(ctx, c.ID, []byte("wrong key"), ver, t0)
+	st, err := s.Status(ctx, c.ID, c.StatusToken, t0)
+	if err != nil || st.State != "available" || st.FailedAttempts != 2 || st.BurnReason != "" {
+		t.Fatalf("status = %+v, %v", st, err)
 	}
 }
 
@@ -427,5 +441,41 @@ func TestReopenKeepsData(t *testing.T) {
 	}
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("data dir mode = %v, %v", info.Mode().Perm(), err)
+	}
+}
+
+// Secrets burned before migration 002 get a reason derived from their attempts.
+func TestMigrationBackfillsBurnReason(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "repass.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, _ := migrations.ReadFile("migrations/001_init.sql")
+	if _, err := db.Exec(string(v1) + "; PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	for id, failed := range map[string]int{"by-creator": 0, "by-attempts": MaxFailedAttempts} {
+		if _, err := db.Exec(`INSERT INTO secrets (id, state, verifier_hash, key_verifier_hash, failed_attempts, status_hash,
+			one_time, has_file, created_at, expires_at) VALUES (?, 'burned', x'00', x'00', ?, ?, 1, 0, ?, ?)`,
+			id, failed, hash([]byte("tok")), ms(t0), ms(t0.Add(time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for id, want := range map[string]string{"by-creator": "creator", "by-attempts": "attempts"} {
+		st, err := s.Status(ctx, id, "tok", t0)
+		if err != nil || st.State != "burned" || st.BurnReason != want {
+			t.Errorf("%s: status = %+v, %v; want reason %q", id, st, err, want)
+		}
 	}
 }

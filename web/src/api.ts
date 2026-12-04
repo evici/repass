@@ -23,6 +23,18 @@ export interface OpenedSecret {
   download_token?: string
 }
 
+export interface SecretStatus {
+  state: 'pending' | 'available' | 'opened' | 'burned' | 'expired'
+  created_at: string // RFC 3339
+  expires_at: string
+  opened_at: string | null
+  open_count: number
+  one_time: boolean
+  has_file: boolean
+  failed_attempts: number
+  burn_reason?: 'creator' | 'attempts'
+}
+
 /** A non-2xx response; code is the server's error code, or "network". */
 export class ApiError extends Error {
   readonly status: number
@@ -34,18 +46,18 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
   let res: Response
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
     throw new ApiError(0, 'network')
   }
-  const data = await res.json().catch(() => ({}))
+  const data = res.status === 204 ? {} : await res.json().catch(() => ({}))
   if (!res.ok) throw new ApiError(res.status, typeof data.error === 'string' ? data.error : 'generic')
   return data as T
 }
@@ -57,3 +69,10 @@ export const createSecret = (req: CreateSecretRequest) =>
 
 export const openSecret = (id: string, verifiers: { key_verifier: string; verifier: string }) =>
   call<OpenedSecret>('POST', `/api/secrets/${encodeURIComponent(id)}/open`, verifiers)
+
+// The status token travels only in a header, never in a URL.
+export const secretStatus = (id: string, statusToken: string) =>
+  call<SecretStatus>('GET', `/api/secrets/${encodeURIComponent(id)}/status`, undefined, { 'X-Status-Token': statusToken })
+
+export const burnSecret = (id: string, statusToken: string) =>
+  call<object>('DELETE', `/api/secrets/${encodeURIComponent(id)}`, undefined, { 'X-Status-Token': statusToken })

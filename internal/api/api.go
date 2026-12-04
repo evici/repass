@@ -19,6 +19,8 @@ import (
 type Store interface {
 	CreateSecret(ctx context.Context, ns store.NewSecret, now time.Time) (store.Created, error)
 	OpenSecret(ctx context.Context, id string, keyVerifier, verifier []byte, now time.Time) (store.Opened, error)
+	Status(ctx context.Context, id, statusToken string, now time.Time) (store.Status, error)
+	Burn(ctx context.Context, id, statusToken string, now time.Time) error
 }
 
 type Config struct {
@@ -52,6 +54,8 @@ func New(st Store, cfg Config, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /api/config", a.config)
 	mux.HandleFunc("POST /api/secrets", a.createSecret)
 	mux.HandleFunc("POST /api/secrets/{id}/open", a.openSecret)
+	mux.HandleFunc("GET /api/secrets/{id}/status", a.secretStatus)
+	mux.HandleFunc("DELETE /api/secrets/{id}", a.burnSecret)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})
@@ -208,4 +212,47 @@ func (a *api) openSecret(w http.ResponseWriter, r *http.Request) {
 		resp.FileSize = &o.FileSize
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// rfc3339 formats t in UTC to the second, as status timestamps are shown.
+func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func (a *api) secretStatus(w http.ResponseWriter, r *http.Request) {
+	st, err := a.st.Status(r.Context(), r.PathValue("id"), r.Header.Get("X-Status-Token"), a.now())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	resp := struct {
+		State          string  `json:"state"`
+		CreatedAt      string  `json:"created_at"`
+		ExpiresAt      string  `json:"expires_at"`
+		OpenedAt       *string `json:"opened_at"`
+		OpenCount      int     `json:"open_count"`
+		OneTime        bool    `json:"one_time"`
+		HasFile        bool    `json:"has_file"`
+		FailedAttempts int     `json:"failed_attempts"`
+		BurnReason     string  `json:"burn_reason,omitempty"`
+	}{
+		State: st.State, CreatedAt: rfc3339(st.CreatedAt), ExpiresAt: rfc3339(st.ExpiresAt),
+		OpenCount: st.OpenCount, OneTime: st.OneTime, HasFile: st.HasFile,
+		FailedAttempts: st.FailedAttempts, BurnReason: st.BurnReason,
+	}
+	if st.OpenedAt != nil {
+		s := rfc3339(*st.OpenedAt)
+		resp.OpenedAt = &s
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// burnSecret destroys a pending or available secret. With a valid token it
+// always succeeds; a secret that is already opened, expired, or burned is left
+// as it is, and the client reads the outcome from status.
+func (a *api) burnSecret(w http.ResponseWriter, r *http.Request) {
+	if err := a.st.Burn(r.Context(), r.PathValue("id"), r.Header.Get("X-Status-Token"), a.now()); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -42,7 +42,9 @@
     "linkOnlyHint": "Send the link and the key through different channels.",
     "oneTimeHint": "The secret can be viewed once.",
     "expiresHint": "It expires {{when}}.",
-    "another": "Create another secret"
+    "another": "Create another secret",
+    "status": "Private status link",
+    "statusHint": "Keep this link to yourself. It shows whether the secret was opened and lets you burn it."
   },
   "reveal": {
     "title": "Someone shared a secret with you",
@@ -82,5 +84,38 @@
     "hours_other": "{{count}} hours",
     "days_one": "{{count}} day",
     "days_other": "{{count}} days"
+  },
+  "status": {
+    "title": "Secret status",
+    "description": "Only you have this link. Bookmark it to check back later.",
+    "state": "State",
+    "state_pending": "Waiting for the upload",
+    "state_available_oneTime": "Not opened yet",
+    "state_available_reusable": "Available",
+    "state_opened": "Opened",
+    "state_burned": "Burned",
+    "state_expired": "Expired",
+    "burnedByCreator": "You burned this secret.",
+    "burnedByAttempts": "Burned after too many wrong passwords.",
+    "created": "Created",
+    "expires": "Expires",
+    "firstOpened": "First opened",
+    "notYet": "Not yet",
+    "openCount": "Times opened",
+    "kind": "Kind",
+    "kind_oneTime": "Can be viewed once",
+    "kind_reusable": "Can be viewed until it expires",
+    "failedAttempts": "Wrong passwords",
+    "failedAttemptsValue": "{{count}} of {{max}}",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "burn": "Burn secret",
+    "burnConfirm": "Burn this secret now? Nobody will be able to open it, and this can't be undone.",
+    "burnYes": "Burn it",
+    "burning": "Burning…",
+    "cancel": "Cancel",
+    "invalidTitle": "Status not available",
+    "invalid": "This status link isn't valid, or the secret was removed a day after it expired.",
+    "burnedRefreshFailed": "The burn request went through, but this page couldn't load the new state. Refresh to check."
   }
 }

@@ -423,3 +423,185 @@ func TestUnknownAPIRouteIsJSON404(t *testing.T) {
 		wantCode(t, code, out, http.StatusNotFound, "not_found")
 	}
 }
+
+// withToken sends method path with an X-Status-Token header (omitted when
+// token is ""). It returns the code, the raw body, and the decoded JSON body
+// (nil when empty).
+func (f *fixture) withToken(t *testing.T, method, path, token string) (int, string, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	if token != "" {
+		req.Header.Set("X-Status-Token", token)
+	}
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("%s %s: Cache-Control = %q", method, path, cc)
+	}
+	var out map[string]any
+	if rec.Body.Len() > 0 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s %s: body %q is not JSON: %v", method, path, rec.Body.String(), err)
+		}
+	}
+	return rec.Code, rec.Body.String(), out
+}
+
+func (f *fixture) status(t *testing.T, id, token string) map[string]any {
+	t.Helper()
+	code, _, out := f.withToken(t, "GET", "/api/secrets/"+id+"/status", token)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d %v", code, out)
+	}
+	return out
+}
+
+// R9.1: status shows the state, created, expiry, and opened times, and the open count.
+func TestStatusReportsOpens(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, map[string]any{"one_time": false})
+	tok := created["status_token"].(string)
+	t0 := f.clock.now()
+
+	st := f.status(t, id, tok)
+	want := map[string]any{
+		"state": "available", "created_at": t0.UTC().Format(time.RFC3339), "expires_at": t0.Add(time.Hour).UTC().Format(time.RFC3339),
+		"opened_at": nil, "open_count": 0.0, "one_time": false, "has_file": false, "failed_attempts": 0.0,
+	}
+	for k, v := range want {
+		if got, ok := st[k]; !ok || got != v {
+			t.Errorf("status[%q] = %v (present %v), want %v", k, got, ok, v)
+		}
+	}
+	if _, ok := st["burn_reason"]; ok {
+		t.Errorf("burn_reason present before burn: %v", st)
+	}
+
+	f.clock.add(time.Minute)
+	f.open(t, id, verifier)
+	f.open(t, id, b64e.EncodeToString(randBytes(32))) // wrong password
+	st = f.status(t, id, tok)
+	if st["opened_at"] != t0.Add(time.Minute).UTC().Format(time.RFC3339) || st["open_count"] != 1.0 || st["failed_attempts"] != 1.0 {
+		t.Errorf("after open: %v", st)
+	}
+}
+
+func TestStatusOneTimeOpened(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	f.open(t, id, verifier)
+	if st := f.status(t, id, created["status_token"].(string)); st["state"] != "opened" || st["one_time"] != true {
+		t.Errorf("status = %v", st)
+	}
+}
+
+// R4.2 over HTTP: after expires_at, status reports expired.
+func TestStatusExpired(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	f.clock.add(time.Hour)
+	if st := f.status(t, id, created["status_token"].(string)); st["state"] != "expired" {
+		t.Errorf("status = %v", st)
+	}
+}
+
+// R9.2: burn removes the payload; open then returns 404 and status reports burned.
+func TestBurn(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	tok := created["status_token"].(string)
+	code, body, _ := f.withToken(t, "DELETE", "/api/secrets/"+id, tok)
+	if code != http.StatusNoContent || body != "" {
+		t.Fatalf("burn = %d %q", code, body)
+	}
+	code, out := f.open(t, id, verifier)
+	wantCode(t, code, out, http.StatusNotFound, "not_found")
+	if st := f.status(t, id, tok); st["state"] != "burned" || st["burn_reason"] != "creator" {
+		t.Errorf("status = %v", st)
+	}
+}
+
+func TestBurnAfterTooManyWrongPasswords(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	for range store.MaxFailedAttempts {
+		f.open(t, id, b64e.EncodeToString(randBytes(32)))
+	}
+	st := f.status(t, id, created["status_token"].(string))
+	if st["state"] != "burned" || st["burn_reason"] != "attempts" || st["failed_attempts"] != float64(store.MaxFailedAttempts) {
+		t.Errorf("status = %v", st)
+	}
+}
+
+// Burn is idempotent: a valid token always gets 204, and a secret that has
+// already been opened stays opened.
+func TestBurnOpenedIsNoContent(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	tok := created["status_token"].(string)
+	f.open(t, id, verifier)
+	for range 2 {
+		if code, body, _ := f.withToken(t, "DELETE", "/api/secrets/"+id, tok); code != http.StatusNoContent {
+			t.Fatalf("burn = %d %q", code, body)
+		}
+	}
+	if st := f.status(t, id, tok); st["state"] != "opened" {
+		t.Errorf("status = %v", st)
+	}
+}
+
+// R9.3: a wrong or missing status token returns the same 404 as an unknown id,
+// and a rejected burn leaves the secret openable.
+func TestStatusTokenRequired(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	tok := created["status_token"].(string)
+	last := "A"
+	if strings.HasSuffix(tok, "A") {
+		last = "B"
+	}
+	_, unknown, _ := f.withToken(t, "GET", "/api/secrets/AAAAAAAAAAAAAAAAAAAAAA/status", tok)
+	for _, method := range []string{"GET", "DELETE"} {
+		path := "/api/secrets/" + id
+		if method == "GET" {
+			path += "/status"
+		}
+		for _, bad := range []string{"", "bogus", tok[:len(tok)-1] + last} {
+			code, body, out := f.withToken(t, method, path, bad)
+			wantCode(t, code, out, http.StatusNotFound, "not_found")
+			if body != unknown {
+				t.Errorf("%s with token %q: body %q differs from unknown-id body %q", method, bad, body, unknown)
+			}
+		}
+	}
+	code, out := f.open(t, id, verifier)
+	wantCode(t, code, out, http.StatusOK, "")
+}
+
+// Burning a secret that expired but hasn't been swept leaves it expired.
+func TestBurnExpiredIsNoContent(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	tok := created["status_token"].(string)
+	f.clock.add(time.Hour)
+	if code, body, _ := f.withToken(t, "DELETE", "/api/secrets/"+id, tok); code != http.StatusNoContent {
+		t.Fatalf("burn = %d %q", code, body)
+	}
+	if st := f.status(t, id, tok); st["state"] != "expired" || st["burn_reason"] != nil {
+		t.Errorf("status = %v", st)
+	}
+}
+
+// A creator's burn after the password limit burned it keeps the original reason.
+func TestBurnKeepsAttemptsReason(t *testing.T) {
+	f := newFixture(t, defaultCfg)
+	id, created := f.create(t, nil)
+	tok := created["status_token"].(string)
+	for range store.MaxFailedAttempts {
+		f.open(t, id, b64e.EncodeToString(randBytes(32)))
+	}
+	f.withToken(t, "DELETE", "/api/secrets/"+id, tok)
+	if st := f.status(t, id, tok); st["burn_reason"] != "attempts" {
+		t.Errorf("status = %v", st)
+	}
+}

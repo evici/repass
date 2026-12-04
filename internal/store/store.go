@@ -348,7 +348,7 @@ func (s *SQLite) OpenSecret(ctx context.Context, id string, keyVerifier, verifie
 func (s *SQLite) failAttempt(ctx context.Context, tx *sql.Tx, id string, burn bool) error {
 	q := `UPDATE secrets SET failed_attempts = failed_attempts + 1 WHERE id = ?`
 	if burn {
-		q = `UPDATE secrets SET failed_attempts = failed_attempts + 1, state = 'burned', meta = NULL WHERE id = ?`
+		q = `UPDATE secrets SET failed_attempts = failed_attempts + 1, state = 'burned', burn_reason = 'attempts', meta = NULL WHERE id = ?`
 	}
 	if _, err := tx.ExecContext(ctx, q, id); err != nil {
 		return err
@@ -408,6 +408,9 @@ type Status struct {
 	OpenCount int
 	OneTime   bool
 	HasFile   bool
+
+	FailedAttempts int    // wrong passwords so far
+	BurnReason     string // "creator" or "attempts" once burned, else ""
 }
 
 func (s *SQLite) Status(ctx context.Context, id, statusToken string, now time.Time) (Status, error) {
@@ -415,9 +418,11 @@ func (s *SQLite) Status(ctx context.Context, id, statusToken string, now time.Ti
 	var tokenHash []byte
 	var created, expires int64
 	var opened sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT status_hash, state, created_at, expires_at, opened_at, open_count, one_time, has_file
+	err := s.db.QueryRowContext(ctx, `SELECT status_hash, state, created_at, expires_at, opened_at, open_count, one_time, has_file,
+		failed_attempts, burn_reason
 		FROM secrets WHERE id = ?`, id).
-		Scan(&tokenHash, &st.State, &created, &expires, &opened, &st.OpenCount, &st.OneTime, &st.HasFile)
+		Scan(&tokenHash, &st.State, &created, &expires, &opened, &st.OpenCount, &st.OneTime, &st.HasFile,
+			&st.FailedAttempts, &st.BurnReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Status{}, ErrNotFound
 	}
@@ -443,7 +448,7 @@ func (s *SQLite) Burn(ctx context.Context, id, statusToken string, now time.Time
 	if _, err := s.Status(ctx, id, statusToken, now); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'burned', meta = NULL, upload_hash = NULL
+	res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL
 		WHERE id = ? AND state IN ('pending', 'available') AND expires_at > ?`, id, ms(now))
 	if err != nil {
 		return err
