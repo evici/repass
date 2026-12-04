@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -71,14 +72,15 @@ func main() {
 
 // promptTTY reads a password from the terminal, so stdin stays free for the secret.
 func promptTTY(label string) (string, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	in, out, err := openTTY()
 	if err != nil {
 		return "", errors.New("a password needs a terminal")
 	}
-	defer tty.Close()
-	fmt.Fprint(tty, label)
-	p, err := term.ReadPassword(int(tty.Fd()))
-	fmt.Fprintln(tty)
+	defer in.Close()
+	defer out.Close()
+	fmt.Fprint(out, label)
+	p, err := term.ReadPassword(int(in.Fd()))
+	fmt.Fprintln(out)
 	return string(p), err
 }
 
@@ -222,7 +224,11 @@ func send(ctx context.Context, args []string, e *env) error {
 		meta = fileMeta{K: "file", Name: name, Type: mime.TypeByExtension(filepath.Ext(name)), Size: fileSize}
 	} else {
 		if f, ok := e.stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-			fmt.Fprintln(e.stderr, "Type the secret, then press Ctrl-D on a new line.")
+			eof := "Ctrl-D on a new line"
+			if runtime.GOOS == "windows" {
+				eof = "Ctrl-Z, then Enter"
+			}
+			fmt.Fprintf(e.stderr, "Type the secret, then press %s.\n", eof)
 		}
 		text, err := io.ReadAll(e.stdin)
 		if err != nil {
