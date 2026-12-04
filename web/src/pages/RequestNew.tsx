@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { NativeSelect } from '@/components/ui/native-select'
+import { MenuSelect } from '@/components/MenuSelect'
 import { Switch } from '@/components/ui/switch'
 import { type CreatedRequest, createRequest, inboxURL, respondURL } from '@/requests'
 
@@ -38,7 +38,7 @@ export function RequestNew() {
           <CardTitle>{t('requestNew.createdTitle')}</CardTitle>
           <CardDescription>{t('requestNew.createdDescription')}</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-4">
+        <CardContent className="grid gap-6">
           <CopyField label={t('requestNew.respondLink')} value={respondURL(created)} />
           <CopyField label={t('requestNew.inboxLink')} value={inboxURL(created)} />
           <Alert variant="destructive">
@@ -93,8 +93,8 @@ export function RequestNew() {
             <CardTitle>{t('requestNew.title')}</CardTitle>
             <CardDescription>{t('requestNew.description')}</CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-6">
-            <div className="grid gap-2">
+          <CardContent className="grid gap-8">
+            <div className="grid gap-3">
               <Label htmlFor="label">{t('requestNew.label')}</Label>
               <Input
                 id="label"
@@ -107,17 +107,17 @@ export function RequestNew() {
               />
               <p className="text-sm text-muted-foreground">{t('requestNew.labelHint')}</p>
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="expiry">{t('create.expiry')}</Label>
-              <NativeSelect id="expiry" className="w-40" value={expiry} onChange={(e) => setExpiry(e.target.value)}>
-                {config.expiry_presets
+            <div className="grid gap-3">
+              <Label id="expiry-label">{t('create.expiry')}</Label>
+              <MenuSelect
+                labelId="expiry-label"
+                className="w-40"
+                value={expiry}
+                onValueChange={setExpiry}
+                options={config.expiry_presets
                   .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
-                  .map((p) => (
-                    <option key={p} value={String(p)}>
-                      {t(`create.expiry_${p}`)}
-                    </option>
-                  ))}
-              </NativeSelect>
+                  .map((p) => ({ value: String(p), label: t(`create.expiry_${p}`) }))}
+              />
             </div>
             {config.auth.notify && (
               <div className="flex items-center gap-3">
@@ -131,7 +131,7 @@ export function RequestNew() {
               </Alert>
             )}
           </CardContent>
-          <CardFooter>
+          <CardFooter className="justify-end">
             <Button type="submit" disabled={busy}>
               {busy ? t('requestNew.working') : t('requestNew.submit')}
             </Button>

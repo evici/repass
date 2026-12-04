@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { NativeSelect } from '@/components/ui/native-select'
+import { MenuSelect } from '@/components/MenuSelect'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { FileDrop } from '@/components/FileDrop'
@@ -127,8 +127,8 @@ export function Create() {
             <CardTitle>{t('create.title')}</CardTitle>
             <CardDescription>{t('create.description')}</CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-6">
-            <div className="grid gap-2">
+          <CardContent className="grid gap-8">
+            <div className="grid gap-3">
               <Label htmlFor="secret">{file ? t('create.note') : t('create.secret')}</Label>
               <Textarea
                 id="secret"
@@ -141,21 +141,26 @@ export function Create() {
                 autoComplete="off"
               />
               <FileDrop file={file} onChange={setFile} />
+              <p className="text-sm text-muted-foreground">
+                {t('create.fileLimit', { max: formatBytes(config.max_file_bytes, i18n.language) })}
+              </p>
             </div>
 
-            <div className="grid gap-2">
-              <Label htmlFor="expiry">{t('create.expiry')}</Label>
+            <div className="grid gap-3">
+              <Label id="expiry-label">{t('create.expiry')}</Label>
               <div className="flex flex-wrap gap-2">
-                <NativeSelect id="expiry" className="w-40" value={expiry} onChange={(e) => setExpiry(e.target.value)}>
-                  {config.expiry_presets
-                    .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
-                    .map((p) => (
-                      <option key={p} value={String(p)}>
-                        {t(`create.expiry_${p}`)}
-                      </option>
-                    ))}
-                  {config.allow_custom_expiry && <option value="custom">{t('create.expiryCustom')}</option>}
-                </NativeSelect>
+                <MenuSelect
+                  labelId="expiry-label"
+                  className="w-40"
+                  value={expiry}
+                  onValueChange={setExpiry}
+                  options={[
+                    ...config.expiry_presets
+                      .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
+                      .map((p) => ({ value: String(p), label: t(`create.expiry_${p}`) })),
+                    ...(config.allow_custom_expiry ? [{ value: 'custom', label: t('create.expiryCustom') }] : []),
+                  ]}
+                />
                 {expiry === 'custom' && (
                   <>
                     <Input
@@ -166,18 +171,13 @@ export function Create() {
                       aria-label={t('create.customAmount')}
                       className="w-24"
                     />
-                    <NativeSelect
+                    <MenuSelect
                       className="w-32"
-                      aria-label={t('create.expiry')}
+                      labelId="expiry-label"
                       value={String(customUnit)}
-                      onChange={(e) => setCustomUnit(Number(e.target.value) as Unit)}
-                    >
-                      {UNITS.map((u) => (
-                        <option key={u} value={String(u)}>
-                          {t(`create.unit_${u}`)}
-                        </option>
-                      ))}
-                    </NativeSelect>
+                      onValueChange={(v) => setCustomUnit(Number(v) as Unit)}
+                      options={UNITS.map((u) => ({ value: String(u), label: t(`create.unit_${u}`) }))}
+                    />
                   </>
                 )}
               </div>
@@ -188,7 +188,7 @@ export function Create() {
               <Label htmlFor="one-time">{t('create.oneTime')}</Label>
             </div>
 
-            <div className="grid gap-2">
+            <div className="grid gap-3">
               <Label htmlFor="password">{t('create.password')}</Label>
               <SecretInput
                 id="password"
@@ -214,7 +214,7 @@ export function Create() {
             )}
 
             {progress !== null && (
-              <div className="grid gap-2">
+              <div className="grid gap-3">
                 <Progress value={progress * 100} aria-label={t('create.uploadProgress')} />
                 <p className="text-sm text-muted-foreground">
                   {t('create.uploading', { percent: Math.floor(progress * 100) })}
@@ -229,10 +229,10 @@ export function Create() {
             )}
           </CardContent>
           <CardFooter className="flex flex-wrap items-center justify-between gap-2">
-            <Button type="submit" disabled={busy}>
+            <span className="text-xs text-muted-foreground">{t('create.submitHint')}</span>
+            <Button type="submit" disabled={busy} className="ml-auto">
               {busy ? t('create.working') : t('create.submit')}
             </Button>
-            <span className="text-xs text-muted-foreground">{t('create.submitHint')}</span>
           </CardFooter>
         </Card>
       </fieldset>

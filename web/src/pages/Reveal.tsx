@@ -105,9 +105,9 @@ export function Reveal({ id }: { id: string }) {
             <CardTitle>{t('reveal.title')}</CardTitle>
             <CardDescription>{t('reveal.description')}</CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-6">
+          <CardContent className="grid gap-8">
             {split && (
-              <div className="grid gap-2">
+              <div className="grid gap-3">
                 <Label htmlFor="key">{t('reveal.key')}</Label>
                 <Input
                   id="key"
@@ -122,7 +122,7 @@ export function Reveal({ id }: { id: string }) {
               </div>
             )}
             {needPassword && (
-              <div className="grid gap-2">
+              <div className="grid gap-3">
                 <Label htmlFor="password">{t('reveal.password')}</Label>
                 <SecretInput
                   id="password"
@@ -138,7 +138,7 @@ export function Reveal({ id }: { id: string }) {
               </Alert>
             )}
           </CardContent>
-          <CardFooter>
+          <CardFooter className="justify-end">
             <Button type="submit" disabled={busy}>
               {busy ? t('reveal.working') : t('reveal.reveal')}
             </Button>
@@ -204,8 +204,8 @@ export function FileCard({ file, description }: { file: RevealedFile; descriptio
           {description ?? (file.oneTime ? t('reveal.fileOneTime') : t('reveal.fileReusable'))}
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-4">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+      <CardContent className="grid gap-6">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
           <dt className="text-muted-foreground">{t('reveal.fileName')}</dt>
           <dd className="break-all" data-testid="revealed-file-name">
             {file.name}
@@ -217,7 +217,7 @@ export function FileCard({ file, description }: { file: RevealedFile; descriptio
         </dl>
         {file.note !== undefined && <CopyField label={t('reveal.note')} value={file.note} multiline />}
         {progress !== null && (
-          <div className="grid gap-2">
+          <div className="grid gap-3">
             <Progress value={progress * 100} aria-label={t('reveal.downloadProgress')} />
             <p className="text-sm text-muted-foreground">
               {t('reveal.downloading', { percent: Math.floor(progress * 100) })}

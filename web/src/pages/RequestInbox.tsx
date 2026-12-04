@@ -117,7 +117,7 @@ export function RequestInbox({ id }: { id: string }) {
   if (!status) {
     if (!error) return <p className="text-muted-foreground">{t('common.loading')}</p>
     return (
-      <div className="grid justify-items-start gap-4">
+      <div className="grid justify-items-start gap-6">
         <ErrorAlert message={error} />
         {refreshButton}
       </div>
@@ -135,13 +135,13 @@ export function RequestInbox({ id }: { id: string }) {
   const burnable = status.state === 'open' || status.state === 'answered'
 
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-8">
       <Card>
         <CardHeader>
           <CardTitle>{t('inbox.title')}</CardTitle>
           <CardDescription>{t('inbox.description')}</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-4">
+        <CardContent className="grid gap-6">
           {label && (
             <div>
               <p className="text-sm text-muted-foreground">{t('inbox.label')}</p>
@@ -152,7 +152,7 @@ export function RequestInbox({ id }: { id: string }) {
             <p className="text-sm text-muted-foreground">{t('status.state')}</p>
             <p className="text-lg font-medium">{t(`inbox.state_${status.state}`)}</p>
           </div>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
             {rows.map(([name, value]) => (
               <div key={name} className="contents">
                 <dt className="text-muted-foreground">{name}</dt>
