@@ -1,0 +1,125 @@
+{
+  "comment": "repass envelope v1 test vectors; see SPEC.md. All randomness is fixed via the *_hex nonce fields.",
+  "stream_plaintext": "byte i of the plaintext is i % 251",
+  "keys": [
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "meta_key_hex": "6ca5186f0f2a4a53396b343a6083cdb6ed45869cf41b550e1469c70c2b6247b3",
+      "file_key_hex": "7496ebb08b9d5aee383d67bde854beb9487939f5c9d71fbaa17a40dd1ad8a026",
+      "verifier_hex": "12a25ad12fb5970441d9e73c6c81b1fb19bef27b94b07376bbed3d4812cb4a08"
+    },
+    {
+      "key_string": "ESAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_",
+      "password": "correct horse battery staple",
+      "meta_key_hex": "67b44d8fa939598e36627fec80ff4341f5933176fff17737ade12bcf0b4c7a84",
+      "file_key_hex": "425d5ea5b4f86c097a5438edb497b1d80cee9a9ab2042d147602951721cd5cf4",
+      "verifier_hex": "a90b50b457869743387ac429904ada4c1fe776e2ea7b4ef230a076d65fe7909e"
+    }
+  ],
+  "meta": [
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "nonce_hex": "6465666768696a6b6c6d6e6f",
+      "plaintext": "{\"k\":\"text\",\"text\":\"hunter2 ✓\"}",
+      "envelope_hex": "01006465666768696a6b6c6d6e6f04972bf61cf3dced120c2c4c1dc8f59118e8f279fc51da718f80656ea5c2bb2a3501cc968e0c3b635080fdbb62c2016f94"
+    },
+    {
+      "key_string": "ESAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_",
+      "password": "correct horse battery staple",
+      "nonce_hex": "6465666768696a6b6c6d6e6f",
+      "plaintext": "{\"k\":\"text\",\"text\":\"hunter2 ✓\"}",
+      "envelope_hex": "01016465666768696a6b6c6d6e6f01a4ff5b737912651360cde4c569177d2cb7cd33a6e80665efc38adcc25421944bc613ee37b6b60f7194d20c2fc7a87ba8"
+    }
+  ],
+  "streams": [
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 0,
+      "ciphertext_sha256_hex": "b0d740bc5314fcc1cde0a7a949f0396e861c2d5b05d6a9c0f3dba86bc30aff35",
+      "ciphertext_hex": "01c8c9cacbcccdceab42827f8296af8fa281dacdd0b74dc0"
+    },
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 1,
+      "ciphertext_sha256_hex": "9065b020328f239ea03ecc9389879e2e3f95a4462a16884f917b09269ffd14d2",
+      "ciphertext_hex": "01c8c9cacbcccdce96b2e869d18190128a0572b673a7e1f1b1"
+    },
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 100,
+      "ciphertext_sha256_hex": "ae5ddda039c1f9651d3dc47ef65d0703ad419694b3fbdbc704166e54572811d6",
+      "ciphertext_hex": "01c8c9cacbcccdce96aad320c20749d04c5db371b4a8a546be7aa5bb2dd7c9366f6f34e64cae9ef87d8b417a7c6d439299b632c58c85a8e221761b9126d761d242dcaf050c80f3ee341c4f10b0a14ee81464fce74136aedbd84aa2f033e46a0537a80c5c7bfcebae6a4b7f0547f07e036ada5395fb1094d2f933fa37"
+    },
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 65536,
+      "ciphertext_sha256_hex": "e226acfa70d386312e2338322f1af43489af528fac83b65acfb96d00b2f62042"
+    },
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 65537,
+      "ciphertext_sha256_hex": "3b57d3986ac26d5c47eae909d3d3c8b0121cfe999522e7e7d0946d7ac7cd3524"
+    },
+    {
+      "key_string": "EAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
+      "password": "",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 131079,
+      "ciphertext_sha256_hex": "5be4ef0d9b317a3770ff4624ca83472a82ec894c864c20d85fc01ecab4834abe"
+    },
+    {
+      "key_string": "ESAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_",
+      "password": "correct horse battery staple",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 0,
+      "ciphertext_sha256_hex": "1799d1464460e0054d2d991e25a412c872a4f38b3c741fd5815e58342ee400ef",
+      "ciphertext_hex": "01c8c9cacbcccdceaa349e156bfe26e8b9aec3c446a67c98"
+    },
+    {
+      "key_string": "ESAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_",
+      "password": "correct horse battery staple",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 1,
+      "ciphertext_sha256_hex": "0e34be16bc93afc7691cea2d4fd7e57b5ab92d3a19f844a766af8d373340d723",
+      "ciphertext_hex": "01c8c9cacbcccdce7c9aeb49a02ac77b03b1fa7552b833a9cc"
+    },
+    {
+      "key_string": "ESAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_",
+      "password": "correct horse battery staple",
+      "nonce_prefix_hex": "c8c9cacbcccdce",
+      "size": 100,
+      "ciphertext_sha256_hex": "5893c06cabcf368cd23b9665dc6d8a1beae6d96657cbe6f1b48a37674f5e4133",
+      "ciphertext_hex": "01c8c9cacbcccdce7ca0789bdbc5069ab2019e73479bc8c91e06035c6e756a47e44eba45fbf3e313d60567ed9e27147c102044aeba52d5593e52bfe7d0bc523c0f9d250165564bf859aa63d0bba6b13784af9354785ecf59344bae585824b0f17f7924de9cec0ce363c567b67ed3530535bb65588ae4df7f5363ed4d"
+    }
+  ],
+  "request": {
+    "req_priv_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "req_pub_hex": "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c",
+    "eph_priv_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+    "eph_pub_hex": "5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67b",
+    "meta_key_hex": "585d54c843e600f25e580c2defec304b8a2d0a6db475efa02a3a622ea6b3a4f5",
+    "file_key_hex": "5d180484cee4b409d5050a4399ae4f0fec1637a10f749ae400471a8641f5ea68",
+    "verifier_hex": "0825e3fcd21f7afbe67e2ce2891e0c4f47447585d9f299fdf07f1f79f5f69abb",
+    "nonce_hex": "969798999a9b9c9d9e9fa0a1",
+    "plaintext": "{\"k\":\"text\",\"text\":\"the answer\"}",
+    "envelope_hex": "0100969798999a9b9c9d9e9fa0a1e7a1856b6d7333a5acdbf0a182688d59e1c78d73d77a1e9ea4d2bb7fd84b2866449e4c3039117af3dd62168ecddcd6b8",
+    "label": {
+      "nonce_hex": "aaabacadaeafb0b1b2b3b4b5",
+      "plaintext": "Production DB password",
+      "meta_key_hex": "6db5c8829f4535d9cbb519670d814d906991a4f77f7ba589e5e5726565bfb133",
+      "envelope_hex": "0100aaabacadaeafb0b1b2b3b4b58129fb89d27d3054d456fbb6fa993a525c273fb618a9659502801d605fcd7185facfdaab6a42"
+    }
+  }
+}
