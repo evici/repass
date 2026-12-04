@@ -1,0 +1,38 @@
+version: 2
+
+project_name: repass
+
+before:
+  hooks:
+    - make web
+
+builds:
+  - id: repass-server
+    main: ./cmd/repass-server
+    binary: repass-server
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+  - id: repass
+    main: ./cmd/repass
+    binary: repass
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
