@@ -37,7 +37,9 @@ test('R8.1: a file round-trips with its name, type, and note', async ({ page, br
   await expect(r.getByLabel('Note', { exact: true })).toHaveValue('see attached')
 
   const [download] = await Promise.all([r.waitForEvent('download', { timeout: 120_000 }), r.getByRole('button', { name: 'Save file' }).click()])
-  expect(download.suggestedFilename()).toBe(name)
+  // WebKitGTK (WebKit on Linux) itself replaces spaces in download names with underscores.
+  const saved = browserName === 'webkit' && process.platform === 'linux' ? name.replaceAll(' ', '_') : name
+  expect(download.suggestedFilename()).toBe(saved)
   expect(sha256(readFileSync(await download.path()))).toBe(sha256(data))
 
   // R1.1 for files: the name and note never appear in a URL or JSON body.
