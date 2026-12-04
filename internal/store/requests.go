@@ -127,41 +127,41 @@ func requestWithToken(ctx context.Context, db queryer, id, manageToken string, n
 }
 
 // Respond stores the answer to an open request and returns its upload token
-// (empty unless it has a file). ns.EphPub must be set; the answer is one-time
+// (empty unless it has a file) and expiry. ns.EphPub must be set; the answer is one-time
 // and expires with the request. An answer whose file upload is pending or was
 // abandoned is replaced, so a failed upload doesn't use up the request.
-func (s *SQLite) Respond(ctx context.Context, id string, proof []byte, ns NewSecret, now time.Time) (string, error) {
+func (s *SQLite) Respond(ctx context.Context, id string, proof []byte, ns NewSecret, now time.Time) (string, time.Time, error) {
 	defer s.lockUpload(id)()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	defer tx.Rollback()
 	r, err := loadRequest(ctx, tx, id, now)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if subtle.ConstantTimeCompare(r.proofHash, hash(proof)) != 1 {
-		return "", ErrNotFound
+		return "", time.Time{}, ErrNotFound
 	}
 	switch r.State {
 	case "answered", "opened":
-		return "", ErrAnswered
+		return "", time.Time{}, ErrAnswered
 	case "burned", "expired":
-		return "", ErrNotFound
+		return "", time.Time{}, ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE id = ? AND eph_pub IS NOT NULL`, id); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if err := s.removeFiles(id); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	ns.OneTime, ns.ExpiresAt = true, r.ExpiresAt
 	c, err := insertSecret(ctx, tx, id, ns, now)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	return c.UploadToken, tx.Commit()
+	return c.UploadToken, r.ExpiresAt, tx.Commit()
 }
 
 // OpenRequest opens a request's answer for the holder of its manage token,
@@ -173,34 +173,35 @@ func (s *SQLite) OpenRequest(ctx context.Context, id, manageToken string, keyVer
 	return s.openSecret(ctx, id, keyVerifier, verifier, now, true)
 }
 
-// BurnRequest destroys an open or answered request and its answer. Opened,
-// expired, and burned requests are left as they are.
-func (s *SQLite) BurnRequest(ctx context.Context, id, manageToken string, now time.Time) error {
+// BurnRequest destroys an open or answered request and its answer, and
+// reports whether it did. Opened, expired, and burned requests are left as
+// they are. r is the request before the burn.
+func (s *SQLite) BurnRequest(ctx context.Context, id, manageToken string, now time.Time) (r Request, burned bool, err error) {
 	defer s.lockUpload(id)()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return Request{}, false, err
 	}
 	defer tx.Rollback()
-	r, err := requestWithToken(ctx, tx, id, manageToken, now)
+	r, err = requestWithToken(ctx, tx, id, manageToken, now)
 	if err != nil {
-		return err
+		return Request{}, false, err
 	}
 	if r.State != "open" && r.State != "answered" {
-		return nil
+		return r, false, nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE requests SET state = 'burned', label = NULL WHERE id = ?`, id); err != nil {
-		return err
+		return r, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL
 		WHERE id = ? AND eph_pub IS NOT NULL AND state IN ('pending', 'available')`, id); err != nil {
-		return err
+		return r, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, id); err != nil {
-		return err
+		return r, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return r, false, err
 	}
-	return s.removeFiles(id)
+	return r, true, s.removeFiles(id)
 }

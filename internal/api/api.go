@@ -16,6 +16,7 @@ import (
 
 	"repass/internal/auth"
 	env "repass/internal/envelope"
+	"repass/internal/events"
 	"repass/internal/store"
 )
 
@@ -24,7 +25,7 @@ type Store interface {
 	CreateSecret(ctx context.Context, ns store.NewSecret, now time.Time) (store.Created, error)
 	OpenSecret(ctx context.Context, id string, keyVerifier, verifier []byte, now time.Time) (store.Opened, error)
 	Status(ctx context.Context, id, statusToken string, now time.Time) (store.Status, error)
-	Burn(ctx context.Context, id, statusToken string, now time.Time) error
+	Burn(ctx context.Context, id, statusToken string, now time.Time) (store.Status, bool, error)
 	AppendPart(ctx context.Context, id, token string, part int, r io.Reader, now time.Time) error
 	CompleteUpload(ctx context.Context, id, token string, now time.Time) error
 	ReadFile(ctx context.Context, id, token string, w io.Writer, now time.Time) error
@@ -32,18 +33,19 @@ type Store interface {
 	CreateRequest(ctx context.Context, nr store.NewRequest, now time.Time) (store.CreatedRequest, error)
 	RequestInfo(ctx context.Context, id string, now time.Time) (store.Request, error)
 	RequestStatus(ctx context.Context, id, manageToken string, now time.Time) (store.Request, error)
-	Respond(ctx context.Context, id string, proof []byte, ns store.NewSecret, now time.Time) (string, error)
+	Respond(ctx context.Context, id string, proof []byte, ns store.NewSecret, now time.Time) (string, time.Time, error)
 	OpenRequest(ctx context.Context, id, manageToken string, keyVerifier, verifier []byte, now time.Time) (store.Opened, error)
-	BurnRequest(ctx context.Context, id, manageToken string, now time.Time) error
+	BurnRequest(ctx context.Context, id, manageToken string, now time.Time) (store.Request, bool, error)
 }
 
 type Config struct {
 	MaxTextBytes      int   // largest accepted padded meta plaintext (envelope minus metaOverhead)
 	MaxFileBytes      int64 // largest accepted file plaintext
 	AllowCustomExpiry bool
-	MaxExpiry         time.Duration // upper bound for custom expiry
-	RequireAuth       bool          // creating needs a login session or an API token
-	Login             bool          // OIDC login is configured
+	MaxExpiry         time.Duration      // upper bound for custom expiry
+	RequireAuth       bool               // creating needs a login session or an API token
+	Login             bool               // OIDC login is configured
+	Emit              func(events.Event) // receives audit events; nil drops them
 }
 
 const (
@@ -112,6 +114,9 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrWrongKey):
 		writeError(w, http.StatusForbidden, "wrong_key")
 	case errors.Is(err, store.ErrWrongPassword):
+		if err != store.ErrWrongPassword && err != store.ErrBurnedAttempts {
+			log.Printf("api: store: %v", err) // burned, but deleting its files failed
+		}
 		writeError(w, http.StatusForbidden, "wrong_password")
 	case errors.Is(err, store.ErrOutOfOrder):
 		writeError(w, http.StatusConflict, "out_of_order")
@@ -165,9 +170,20 @@ func (a *api) config(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// emit sends e for the request r, adding the time, actor, IP, and id_hash.
+func (a *api) emit(r *http.Request, name, id string, e events.Event) {
+	if a.cfg.Emit == nil {
+		return
+	}
+	e.TS, e.Event, e.IDHash = a.now(), name, events.IDHash(id)
+	e.Actor, e.IP = auth.Actor(r.Context()), events.ClientIP(r)
+	a.cfg.Emit(e)
+}
+
 // gate enforces the create-gate (RequireAuth). On refusal it writes 401 and returns false.
 func (a *api) gate(w http.ResponseWriter, r *http.Request) bool {
 	if a.cfg.RequireAuth && auth.Actor(r.Context()) == "" {
+		a.emit(r, events.AuthDenied, "", events.Event{Reason: "auth_required"})
 		writeError(w, http.StatusUnauthorized, "auth_required")
 		return false
 	}
@@ -217,6 +233,7 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	a.emit(r, events.SecretCreated, c.ID, events.Event{OneTime: new(ns.OneTime), HasFile: new(ns.HasFile), ExpiresAt: new(ns.ExpiresAt)})
 	resp := map[string]string{"id": c.ID, "status_token": c.StatusToken}
 	if c.UploadToken != "" {
 		resp["upload_token"] = c.UploadToken
@@ -301,8 +318,26 @@ func (a *api) openSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	o, err := a.st.OpenSecret(r.Context(), r.PathValue("id"), keyVerifier, verifier, a.now())
+	id := r.PathValue("id")
+	o, err := a.st.OpenSecret(r.Context(), id, keyVerifier, verifier, a.now())
+	a.emitOpen(r, id, o, err, events.SecretOpened, events.SecretBurned)
 	writeOpened(w, o, err)
+}
+
+// emitOpen emits opened after a successful open, or burned when a wrong
+// password used up the last attempt.
+func (a *api) emitOpen(r *http.Request, id string, o store.Opened, err error, opened, burned string) {
+	e := events.Event{OneTime: new(o.OneTime), HasFile: new(o.HasFile), ExpiresAt: new(o.ExpiresAt)}
+	if opened == events.RequestOpened {
+		e.OneTime = nil // a request's answer is always one-time
+	}
+	switch {
+	case err == nil:
+		a.emit(r, opened, id, e)
+	case errors.Is(err, store.ErrBurnedAttempts):
+		e.Reason = "attempts"
+		a.emit(r, burned, id, e)
+	}
 }
 
 // writeOpened answers an open; a request's answer also carries eph_pub.
@@ -359,7 +394,12 @@ func (a *api) secretStatus(w http.ResponseWriter, r *http.Request) {
 // always succeeds; a secret that is already opened, expired, or burned is left
 // as it is, and the client reads the outcome from status.
 func (a *api) burnSecret(w http.ResponseWriter, r *http.Request) {
-	if err := a.st.Burn(r.Context(), r.PathValue("id"), r.Header.Get("X-Status-Token"), a.now()); err != nil {
+	id := r.PathValue("id")
+	st, burned, err := a.st.Burn(r.Context(), id, r.Header.Get("X-Status-Token"), a.now())
+	if burned { // even if a later cleanup step failed
+		a.emit(r, events.SecretBurned, id, events.Event{OneTime: new(st.OneTime), HasFile: new(st.HasFile), ExpiresAt: new(st.ExpiresAt), Reason: "creator"})
+	}
+	if err != nil {
 		writeStoreError(w, err)
 		return
 	}

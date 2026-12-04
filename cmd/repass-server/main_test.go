@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"repass/internal/store"
 )
 
 func env(m map[string]string) func(string) string {
@@ -102,7 +104,7 @@ func TestMaxTextBytesMustFitSmallestBucket(t *testing.T) {
 
 type countingSweeper struct{ n atomic.Int32 }
 
-func (s *countingSweeper) Sweep(context.Context, time.Time) ([]string, error) {
+func (s *countingSweeper) Sweep(context.Context, time.Time) ([]store.Expired, error) {
 	s.n.Add(1)
 	return nil, nil
 }
@@ -111,7 +113,7 @@ func TestSweeperRunsUntilCancelled(t *testing.T) {
 	s := &countingSweeper{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { sweepEvery(ctx, s, time.Millisecond); close(done) }()
+	go func() { sweepEvery(ctx, s, time.Millisecond, nil); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for s.n.Load() < 3 {
 		if time.Now().After(deadline) {
@@ -138,5 +140,16 @@ func TestMaxFileBytes(t *testing.T) {
 	}
 	if _, err := parseConfig([]string{"--max-file-bytes", "-1"}, env(nil)); err == nil {
 		t.Fatal("negative max-file-bytes: want error")
+	}
+}
+
+func TestWebhookURLNeedsSecret(t *testing.T) {
+	if _, err := parseConfig([]string{"--webhook-url", "https://hooks.example/x"}, env(nil)); err == nil {
+		t.Fatal("webhook-url without webhook-secret: want error")
+	}
+	cfg, err := parseConfig(nil, env(map[string]string{
+		"REPASS_WEBHOOK_URL": "https://hooks.example/x", "REPASS_WEBHOOK_SECRET": "s", "REPASS_AUDIT_LOG": "/var/log/repass.jsonl"}))
+	if err != nil || cfg.webhookURL != "https://hooks.example/x" || cfg.webhookSecret != "s" || cfg.auditLog != "/var/log/repass.jsonl" {
+		t.Fatalf("cfg = %+v, %v", cfg, err)
 	}
 }

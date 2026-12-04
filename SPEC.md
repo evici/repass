@@ -175,7 +175,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 - R12.2 Anonymous creators cannot opt in: the API ignores `notify` without a session.
 - R12.3 When `--webhook-url` is set, every event is POSTed with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Failed deliveries are retried 3 times with backoff. The queue is in memory and is lost on restart, which is documented.
 
-**R13 Audit log.** Every create, open, burn, expire, request event, login, logout, and auth denial emits one JSON line to stdout or to `--audit-log`, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at`. No raw ids, tokens, or ciphertext appear.
+**R13 Audit log.** Every create, open, burn, expire, request event, login, logout, and auth denial emits one JSON line to stdout or to `--audit-log`, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at`, plus `reason` for burns (`creator`, `attempts`) and auth denials. No raw ids, tokens, or ciphertext appear.
 
 **R14 Operations.**
 - R14.1 Per-IP rate limits apply to create and to open (`429`). The client IP comes from `X-Forwarded-For` only when the peer is in `--trusted-proxies`.

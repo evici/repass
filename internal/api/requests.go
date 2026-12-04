@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"repass/internal/events"
 	"repass/internal/store"
 )
 
@@ -43,15 +44,13 @@ func (a *api) createRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.now()
-	c, err := a.st.CreateRequest(r.Context(), store.NewRequest{
-		Label:     label,
-		Proof:     proof,
-		ExpiresAt: now.Add(time.Duration(*req.ExpiresIn) * time.Second),
-	}, now)
+	expires := now.Add(time.Duration(*req.ExpiresIn) * time.Second)
+	c, err := a.st.CreateRequest(r.Context(), store.NewRequest{Label: label, Proof: proof, ExpiresAt: expires}, now)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	a.emit(r, events.RequestCreated, c.ID, events.Event{ExpiresAt: &expires})
 	writeJSON(w, http.StatusCreated, map[string]string{"id": c.ID, "manage_token": c.ManageToken})
 }
 
@@ -101,11 +100,13 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ns.EphPub = ephPub
-	token, err := a.st.Respond(r.Context(), r.PathValue("id"), proof, ns, a.now())
+	id := r.PathValue("id")
+	token, expires, err := a.st.Respond(r.Context(), id, proof, ns, a.now())
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	a.emit(r, events.RequestAnswered, id, events.Event{HasFile: new(ns.HasFile), ExpiresAt: new(expires)})
 	resp := map[string]string{}
 	if token != "" {
 		resp["upload_token"] = token
@@ -118,7 +119,9 @@ func (a *api) openRequest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	o, err := a.st.OpenRequest(r.Context(), r.PathValue("id"), r.Header.Get("X-Manage-Token"), keyVerifier, verifier, a.now())
+	id := r.PathValue("id")
+	o, err := a.st.OpenRequest(r.Context(), id, r.Header.Get("X-Manage-Token"), keyVerifier, verifier, a.now())
+	a.emitOpen(r, id, o, err, events.RequestOpened, events.RequestBurned)
 	writeOpened(w, o, err)
 }
 
@@ -157,7 +160,12 @@ func (a *api) requestStatus(w http.ResponseWriter, r *http.Request) {
 // burnRequest destroys an open or answered request; like burnSecret, a valid
 // token always gets 204.
 func (a *api) burnRequest(w http.ResponseWriter, r *http.Request) {
-	if err := a.st.BurnRequest(r.Context(), r.PathValue("id"), r.Header.Get("X-Manage-Token"), a.now()); err != nil {
+	id := r.PathValue("id")
+	req, burned, err := a.st.BurnRequest(r.Context(), id, r.Header.Get("X-Manage-Token"), a.now())
+	if burned { // even if a later cleanup step failed
+		a.emit(r, events.RequestBurned, id, events.Event{HasFile: new(req.HasFile), ExpiresAt: new(req.ExpiresAt), Reason: "creator"})
+	}
+	if err != nil {
 		writeStoreError(w, err)
 		return
 	}

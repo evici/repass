@@ -342,11 +342,11 @@ func TestSweep(t *testing.T) {
 	wantErr(t, err, ErrNotFound)
 }
 
-func containsAll(list []string, want ...string) bool {
+func containsAll(list []Expired, want ...string) bool {
 	for _, w := range want {
 		found := false
 		for _, l := range list {
-			found = found || l == w
+			found = found || l.ID == w
 		}
 		if !found {
 			return false
@@ -361,9 +361,10 @@ func TestStatusAndBurn(t *testing.T) {
 	upload(t, s, c, "x")
 	_, err := s.Status(ctx, c.ID, "bogus", t0)
 	wantErr(t, err, ErrNotFound)
-	wantErr(t, s.Burn(ctx, c.ID, "bogus", t0), ErrNotFound)
+	_, _, err = s.Burn(ctx, c.ID, "bogus", t0)
+	wantErr(t, err, ErrNotFound)
 
-	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
+	if _, _, err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
 		t.Fatal(err)
 	}
 	_, err = s.OpenSecret(ctx, c.ID, kver, ver, t0)
@@ -394,7 +395,7 @@ func TestBurnAfterOpenIsNoop(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), OneTime: true})
 	s.OpenSecret(ctx, c.ID, kver, ver, t0)
-	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
+	if _, _, err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := s.Status(ctx, c.ID, c.StatusToken, t0); st.State != "opened" {
@@ -491,7 +492,7 @@ func TestUploadLocksDoNotLeak(t *testing.T) {
 	if err := s.AppendPart(ctx, c.ID, c.UploadToken, 0, strings.NewReader("abc"), t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
+	if _, _, err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(s.uploads); n != 0 {
@@ -510,7 +511,7 @@ func TestCompleteUploadIsIdempotent(t *testing.T) {
 	}
 	wantErr(t, s.CompleteUpload(ctx, c.ID, "bogus", t0), ErrNotFound)
 	wantErr(t, s.AppendPart(ctx, c.ID, c.UploadToken, 1, strings.NewReader("x"), t0), ErrNotFound)
-	if err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
+	if _, _, err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, s.CompleteUpload(ctx, c.ID, c.UploadToken, t0), ErrNotFound)

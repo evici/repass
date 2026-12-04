@@ -18,17 +18,22 @@ import (
 
 	"repass/internal/api"
 	"repass/internal/auth"
+	"repass/internal/events"
+	"repass/internal/notify"
 	"repass/internal/server"
 	"repass/internal/store"
 	"repass/web"
 )
 
 type config struct {
-	address string
-	port    int
-	dataDir string
-	api     api.Config
-	auth    auth.Config
+	address       string
+	port          int
+	dataDir       string
+	auditLog      string
+	webhookURL    string
+	webhookSecret string
+	api           api.Config
+	auth          auth.Config
 }
 
 // duration is a flag.Value for a positive time.Duration that also accepts
@@ -88,6 +93,9 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fset.Var(list{&cfg.auth.AllowedDomains}, "oidc-allowed-domains", "comma-separated email domains allowed to log in (default any)")
 	fset.StringVar(&cfg.auth.EmailClaim, "oidc-email-claim", "email", "ID token claim holding the user's email, e.g. preferred_username for Entra ID; email_verified is checked only for \"email\", so use a claim users cannot edit")
 	fset.Var(tokens{&cfg.auth.APITokens}, "api-token", "comma-separated API tokens as name:secret")
+	fset.StringVar(&cfg.auditLog, "audit-log", "", "file to append the JSON audit log to (default stdout)")
+	fset.StringVar(&cfg.webhookURL, "webhook-url", "", "URL to POST every event to, signed with --webhook-secret")
+	fset.StringVar(&cfg.webhookSecret, "webhook-secret", "", "HMAC-SHA256 key for the Repass-Signature header")
 	if err := fset.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -113,6 +121,9 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	}
 	if err == nil && cfg.api.RequireAuth && cfg.auth.Issuer == "" && len(cfg.auth.APITokens) == 0 {
 		err = errors.New("require-auth needs oidc-issuer or api-token, or nobody could create secrets")
+	}
+	if err == nil && cfg.webhookURL != "" && cfg.webhookSecret == "" {
+		err = errors.New("webhook-url needs webhook-secret")
 	}
 	return cfg, err
 }
@@ -158,8 +169,10 @@ func (v tokens) Set(s string) error {
 	return nil
 }
 
-// newHandler builds the root handler: the SPA, the API behind auth, and the login routes.
-func newHandler(cfg config, st *store.SQLite, assets fs.FS, now func() time.Time) (http.Handler, error) {
+// newHandler builds the root handler: the SPA, the API behind auth, and the
+// login routes. emit receives every audit event.
+func newHandler(cfg config, st *store.SQLite, assets fs.FS, now func() time.Time, emit func(events.Event)) (http.Handler, error) {
+	cfg.auth.Emit, cfg.api.Emit = emit, emit
 	a, err := auth.New(cfg.auth, st, now)
 	if err != nil {
 		return nil, err
@@ -173,11 +186,11 @@ func newHandler(cfg config, st *store.SQLite, assets fs.FS, now func() time.Time
 const minTextBytes = 256
 
 type sweeper interface {
-	Sweep(ctx context.Context, now time.Time) ([]string, error)
+	Sweep(ctx context.Context, now time.Time) ([]store.Expired, error)
 }
 
-// sweepEvery runs st.Sweep on every tick until ctx is done.
-func sweepEvery(ctx context.Context, st sweeper, interval time.Duration) {
+// sweepEvery runs sweep on every tick until ctx is done.
+func sweepEvery(ctx context.Context, st sweeper, interval time.Duration, emit func(events.Event)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
@@ -185,10 +198,24 @@ func sweepEvery(ctx context.Context, st sweeper, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			if _, err := st.Sweep(ctx, now); err != nil {
-				log.Printf("sweep: %v", err)
-			}
+			sweep(ctx, st, now, emit)
 		}
+	}
+}
+
+// sweep runs st.Sweep once and emits an expiry event for each secret and request it expired.
+func sweep(ctx context.Context, st sweeper, now time.Time, emit func(events.Event)) {
+	expired, err := st.Sweep(ctx, now)
+	if err != nil {
+		log.Printf("sweep: %v", err)
+	}
+	for _, x := range expired {
+		e := events.Event{TS: now, Event: events.SecretExpired, IDHash: events.IDHash(x.ID),
+			OneTime: new(x.OneTime), HasFile: new(x.HasFile), ExpiresAt: new(x.ExpiresAt)}
+		if x.Request {
+			e.Event, e.OneTime = events.RequestExpired, nil
+		}
+		emit(e)
 	}
 }
 
@@ -205,11 +232,23 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	handler, err := newHandler(cfg, st, assets, time.Now)
+	audit := os.Stdout
+	if cfg.auditLog != "" {
+		if audit, err = os.OpenFile(cfg.auditLog, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err != nil {
+			log.Fatal(err)
+		}
+	}
+	emit := events.Audit(audit)
+	if cfg.webhookURL != "" {
+		wh := notify.NewWebhook(cfg.webhookURL, cfg.webhookSecret)
+		go wh.Run(context.Background())
+		emit = events.Fanout(emit, wh.Emit)
+	}
+	handler, err := newHandler(cfg, st, assets, time.Now, emit)
 	if err != nil {
 		log.Fatal(err)
 	}
-	go sweepEvery(context.Background(), st, time.Minute)
+	go sweepEvery(context.Background(), st, time.Minute, emit)
 	addr := net.JoinHostPort(cfg.address, strconv.Itoa(cfg.port))
 	log.Printf("repass-server listening on %s", addr)
 	srv := &http.Server{

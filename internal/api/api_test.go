@@ -302,7 +302,7 @@ func TestNotFoundBodiesIdentical(t *testing.T) {
 	record("consumed", consumed)
 
 	burned, out := f.create(t, nil)
-	if err := f.st.Burn(t.Context(), burned, out["status_token"].(string), f.clock.now()); err != nil {
+	if _, _, err := f.st.Burn(t.Context(), burned, out["status_token"].(string), f.clock.now()); err != nil {
 		t.Fatal(err)
 	}
 	record("burned", burned)

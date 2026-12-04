@@ -17,6 +17,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	"repass/internal/events"
 )
 
 const (
@@ -39,9 +41,10 @@ type Config struct {
 	Issuer         string // OIDC issuer URL; empty disables login
 	ClientID       string
 	ClientSecret   string
-	AllowedDomains []string          // email domains allowed to log in; empty allows any
-	EmailClaim     string            // ID token claim holding the email; "email" when empty
-	APITokens      map[string]string // name → secret
+	AllowedDomains []string           // email domains allowed to log in; empty allows any
+	EmailClaim     string             // ID token claim holding the email; "email" when empty
+	APITokens      map[string]string  // name → secret
+	Emit           func(events.Event) // receives audit events; nil drops them
 }
 
 type apiToken struct {
@@ -60,6 +63,7 @@ type Auth struct {
 	secure   bool // Secure cookies; off only for an http:// public URL
 	tokens   []apiToken
 	origin   *http.CrossOriginProtection
+	emitFn   func(events.Event)
 }
 
 // New validates cfg and, when an issuer is set, runs OIDC discovery.
@@ -72,6 +76,7 @@ func New(cfg Config, sessions Sessions, now func() time.Time) (*Auth, error) {
 		claim:    cfg.EmailClaim,
 		secure:   !strings.HasPrefix(cfg.PublicURL, "http://"),
 		origin:   http.NewCrossOriginProtection(),
+		emitFn:   cfg.Emit,
 	}
 	if a.claim == "" {
 		a.claim = "email"
@@ -87,7 +92,8 @@ func New(cfg Config, sessions Sessions, now func() time.Time) (*Auth, error) {
 			return nil, fmt.Errorf("public URL: %w", err)
 		}
 	}
-	a.origin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	a.origin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.emit(r, events.AuthDenied, "", "cross_origin")
 		writeError(w, http.StatusForbidden, "cross_origin")
 	}))
 	if cfg.Issuer == "" {
@@ -110,6 +116,13 @@ func New(cfg Config, sessions Sessions, now func() time.Time) (*Auth, error) {
 		Scopes:       []string{oidc.ScopeOpenID, "email", "profile"},
 	}
 	return a, nil
+}
+
+// emit sends an auth event for the request r.
+func (a *Auth) emit(r *http.Request, name, actor, reason string) {
+	if a.emitFn != nil {
+		a.emitFn(events.Event{TS: a.now(), Event: name, Actor: actor, IP: events.ClientIP(r), Reason: reason})
+	}
 }
 
 // LoginEnabled reports whether OIDC login is configured.
@@ -138,6 +151,7 @@ func (a *Auth) API(next http.Handler) http.Handler {
 	return a.origin.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := a.identify(r)
 		if !ok {
+			a.emit(r, events.AuthDenied, "", "invalid_token")
 			writeError(w, http.StatusUnauthorized, "invalid_token")
 			return
 		}
@@ -207,7 +221,11 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, a.oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
 
-func loginFailed(w http.ResponseWriter, code int, msg string) {
+// loginFailed answers a failed callback; all but an internal error are audited as denials.
+func (a *Auth) loginFailed(w http.ResponseWriter, r *http.Request, code int, msg string) {
+	if code != http.StatusInternalServerError {
+		a.emit(r, events.AuthDenied, "", "login_rejected")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Error(w, "Login failed: "+msg, code)
 }
@@ -225,40 +243,41 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if len(parts) != 3 || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(q.Get("state"))) != 1 {
-		loginFailed(w, http.StatusBadRequest, "the login attempt expired or came from another browser. Try again.")
+		a.loginFailed(w, r, http.StatusBadRequest, "the login attempt expired or came from another browser. Try again.")
 		return
 	}
 	if q.Get("error") != "" {
-		loginFailed(w, http.StatusForbidden, "the identity provider refused the login.")
+		a.loginFailed(w, r, http.StatusForbidden, "the identity provider refused the login.")
 		return
 	}
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, a.client)
 	tok, err := a.oauth.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(parts[2]))
 	if err != nil {
 		log.Printf("auth: code exchange: %v", err)
-		loginFailed(w, http.StatusBadGateway, "the identity provider did not confirm the login.")
+		a.loginFailed(w, r, http.StatusBadGateway, "the identity provider did not confirm the login.")
 		return
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	idt, err := a.verifier.Verify(ctx, raw)
 	if err != nil || subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(parts[1])) != 1 {
 		log.Printf("auth: ID token: %v", err)
-		loginFailed(w, http.StatusBadGateway, "the identity provider did not confirm the login.")
+		a.loginFailed(w, r, http.StatusBadGateway, "the identity provider did not confirm the login.")
 		return
 	}
 	email, err := a.email(idt)
 	if err != nil {
-		loginFailed(w, http.StatusForbidden, err.Error()+".")
+		a.loginFailed(w, r, http.StatusForbidden, err.Error()+".")
 		return
 	}
 	now := a.now()
 	sess, err := a.sessions.CreateSession(r.Context(), email, now.Add(SessionTTL), now)
 	if err != nil {
 		log.Printf("auth: create session: %v", err)
-		loginFailed(w, http.StatusInternalServerError, "try again later.")
+		a.loginFailed(w, r, http.StatusInternalServerError, "try again later.")
 		return
 	}
 	a.setCookie(w, sessionCookie, sess, SessionTTL)
+	a.emit(r, events.Login, email, "")
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
@@ -286,10 +305,14 @@ func (a *Auth) email(idt *oidc.IDToken) (string, error) {
 
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
+		email, _ := a.sessions.Session(r.Context(), c.Value, a.now())
 		if err := a.sessions.DeleteSession(r.Context(), c.Value); err != nil {
 			log.Printf("auth: delete session: %v", err)
 			writeError(w, http.StatusInternalServerError, "internal")
 			return
+		}
+		if email != "" {
+			a.emit(r, events.Logout, email, "")
 		}
 	}
 	a.setCookie(w, sessionCookie, "", 0)

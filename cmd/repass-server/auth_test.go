@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"repass/internal/auth/oidctest"
+	"repass/internal/events"
 	"repass/internal/store"
 )
 
@@ -26,6 +27,9 @@ type stack struct {
 	mu     sync.Mutex
 	now    time.Time
 	client *http.Client
+	st     *store.SQLite
+	audit  syncBuffer         // the audit log
+	emit   func(events.Event) // writes to audit
 }
 
 func (s *stack) clock() time.Time {
@@ -69,7 +73,8 @@ func newStack(t *testing.T, flags ...string) *stack {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	if h, err = newHandler(cfg, st, fstest.MapFS{"index.html": {Data: []byte("spa")}}, s.clock); err != nil {
+	s.st, s.emit = st, events.Audit(&s.audit)
+	if h, err = newHandler(cfg, st, fstest.MapFS{"index.html": {Data: []byte("spa")}}, s.clock, s.emit); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -278,9 +283,13 @@ func TestCallbackChecksStateAndNonce(t *testing.T) {
 			c.Value = strings.Join(p, ".")
 		},
 	} {
+		before := strings.Count(s.audit.String(), `"reason":"login_rejected"`)
 		resp := s.login(t, tamper)
 		if resp.StatusCode == http.StatusFound || cookie(resp, "repass_session") != nil {
 			t.Errorf("%s: callback = %d, want a failure without a session", name, resp.StatusCode)
+		}
+		if n := strings.Count(s.audit.String(), `"reason":"login_rejected"`) - before; n != 1 {
+			t.Errorf("%s: %d login_rejected events, want 1", name, n)
 		}
 	}
 }
