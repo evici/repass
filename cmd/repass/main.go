@@ -24,7 +24,6 @@ import (
 	"unicode"
 
 	"golang.org/x/term"
-	"golang.org/x/text/unicode/norm"
 
 	"repass/internal/envelope"
 )
@@ -239,7 +238,7 @@ func send(ctx context.Context, args []string, e *env) error {
 	if err != nil {
 		return err
 	}
-	ks, err := key.Derive(passwordBytes(password))
+	ks, err := key.Derive([]byte(password))
 	if err != nil {
 		return err
 	}
@@ -301,9 +300,6 @@ func send(ctx context.Context, args []string, e *env) error {
 	fmt.Fprintf(e.stderr, "Private status link: %s/status/%s#%s\n", base, url.PathEscape(created.ID), created.StatusToken)
 	return nil
 }
-
-// passwordBytes is the UTF-8 of the NFC-normalised password, as browsers derive it.
-func passwordBytes(p string) []byte { return norm.NFC.Bytes([]byte(p)) }
 
 // upload encrypts file and sends it as sequential parts, then completes the upload.
 func upload(ctx context.Context, c *http.Client, secretPath, token string, ks envelope.Keys, file io.Reader) error {
@@ -476,7 +472,7 @@ func get(ctx context.Context, args []string, e *env) error {
 			return errors.New("this secret needs a password")
 		}
 	}
-	ks, err := key.Derive(passwordBytes(password))
+	ks, err := key.Derive([]byte(password))
 	if err != nil {
 		return err
 	}

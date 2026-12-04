@@ -154,7 +154,7 @@ func buildVectors(t *testing.T) vectors {
 		{Key{K: [32]byte(seq(64, 32)), Password: true}, "pa\u0308sswo\u0308rd \u2713"},
 	}
 	for i, in := range inputs {
-		ks, err := in.k.Derive(norm.NFC.Bytes([]byte(in.pw)))
+		ks, err := in.k.Derive([]byte(in.pw)) // Derive normalises
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +352,7 @@ func TestVectorsDecrypt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ks, err := k.Derive(norm.NFC.Bytes([]byte(pw)))
+		ks, err := k.Derive([]byte(pw))
 		if err != nil {
 			t.Fatal(err)
 		}

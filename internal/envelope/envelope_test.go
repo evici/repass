@@ -359,3 +359,20 @@ func TestStreamSize(t *testing.T) {
 		}
 	}
 }
+
+// Derive NFC-normalises the password, as the web client does, so a password
+// typed in NFD derives the same keys as its NFC form.
+func TestDeriveNormalisesPassword(t *testing.T) {
+	k := Key{K: [32]byte(seq(64, 32)), Password: true}
+	nfc, err := k.Derive([]byte("p\u00e4ssw\u00f6rd \u2713"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nfd, err := k.Derive([]byte("pa\u0308sswo\u0308rd \u2713"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nfc != nfd {
+		t.Fatal("NFD and NFC forms of the same password derive different keys")
+	}
+}

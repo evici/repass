@@ -14,6 +14,7 @@ import (
 	"io"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -85,8 +86,9 @@ type Keys struct {
 }
 
 // Derive computes the working keys. password must be non-empty exactly when
-// k.Password is set.
+// k.Password is set; it is NFC-normalised first, as the web client does.
 func (k Key) Derive(password []byte) (Keys, error) {
+	password = norm.NFC.Bytes(password)
 	if k.Password != (len(password) > 0) {
 		return Keys{}, ErrPassword
 	}
