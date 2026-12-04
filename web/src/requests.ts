@@ -29,13 +29,14 @@ export interface CreatedRequest {
 }
 
 /** Creates a request. The label is sealed with a key from reqPub, which the server never sees. */
-export async function createRequest(input: { label: string; expiresIn: number }): Promise<CreatedRequest> {
+export async function createRequest(input: { label: string; expiresIn: number; notify?: boolean }): Promise<CreatedRequest> {
   const { publicKey, privateKey } = await generateRequestKeyPair()
   const label = input.label === '' ? undefined : toB64(await sealLabel(await labelKey(publicKey), utf8(input.label)))
   const res = await api.createRequest({
     expires_in: input.expiresIn,
     respond_proof: toB64(await respondProof(publicKey)),
     ...(label !== undefined && { label }),
+    ...(input.notify && { notify: true }),
   })
   return { id: res.id, reqPub: publicKey, reqPriv: privateKey, manageToken: res.manage_token }
 }

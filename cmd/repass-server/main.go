@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,10 +12,15 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/mail"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/acme/autocert"
 
 	"repass/internal/api"
 	"repass/internal/auth"
@@ -32,6 +38,13 @@ type config struct {
 	auditLog      string
 	webhookURL    string
 	webhookSecret string
+	mail          notify.MailConfig
+	server        server.Options
+	tlsCert       string
+	tlsKey        string
+	acmeDomains   []string
+	acmeEmail     string
+	metricsAddr   string
 	api           api.Config
 	auth          auth.Config
 }
@@ -96,6 +109,19 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fset.StringVar(&cfg.auditLog, "audit-log", "", "file to append the JSON audit log to (default stdout)")
 	fset.StringVar(&cfg.webhookURL, "webhook-url", "", "URL to POST every event to, signed with --webhook-secret")
 	fset.StringVar(&cfg.webhookSecret, "webhook-secret", "", "HMAC-SHA256 key for the Repass-Signature header")
+	fset.StringVar(&cfg.mail.Host, "smtp-host", "", "SMTP relay for notification emails; enables the notify option for logged-in users")
+	fset.IntVar(&cfg.mail.Port, "smtp-port", 587, "SMTP relay port; STARTTLS is used when the relay offers it")
+	fset.StringVar(&cfg.mail.Username, "smtp-username", "", "SMTP username (AUTH PLAIN, sent only over TLS or to localhost)")
+	fset.StringVar(&cfg.mail.Password, "smtp-password", "", "SMTP password")
+	fset.StringVar(&cfg.mail.From, "smtp-from", "", "sender address of notification emails, e.g. repass <repass@example.com>")
+	fset.Var(prefixes{&cfg.server.TrustedProxies}, "trusted-proxies", "comma-separated proxy IPs or CIDRs whose X-Forwarded-For is trusted")
+	fset.IntVar(&cfg.server.CreatePerMinute, "rate-limit-create", 30, "creates (secrets, requests, answers) per client IP per minute; 0 disables")
+	fset.IntVar(&cfg.server.OpenPerMinute, "rate-limit-open", 60, "opens per client IP per minute; 0 disables")
+	fset.StringVar(&cfg.tlsCert, "tls-cert", "", "TLS certificate file (PEM); serves HTTPS with --tls-key")
+	fset.StringVar(&cfg.tlsKey, "tls-key", "", "TLS private key file (PEM)")
+	fset.Var(list{&cfg.acmeDomains}, "acme-domain", "comma-separated domains to get Let's Encrypt certificates for (TLS-ALPN-01, so serve on port 443); cached in the data dir")
+	fset.StringVar(&cfg.acmeEmail, "acme-email", "", "contact email for the ACME account")
+	fset.StringVar(&cfg.metricsAddr, "metrics-address", "", "address to serve /metrics on, e.g. 127.0.0.1:9090 (default off)")
 	if err := fset.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -125,6 +151,20 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	if err == nil && cfg.webhookURL != "" && cfg.webhookSecret == "" {
 		err = errors.New("webhook-url needs webhook-secret")
 	}
+	if err == nil && (cfg.tlsCert == "") != (cfg.tlsKey == "") {
+		err = errors.New("tls-cert and tls-key go together")
+	}
+	if err == nil && cfg.tlsCert != "" && len(cfg.acmeDomains) > 0 {
+		err = errors.New("use either tls-cert or acme-domain, not both")
+	}
+	if err == nil && (cfg.server.CreatePerMinute < 0 || cfg.server.OpenPerMinute < 0) {
+		err = errors.New("rate limits must not be negative")
+	}
+	if err == nil && cfg.mail.Host != "" {
+		if _, e := mail.ParseAddress(cfg.mail.From); e != nil {
+			err = fmt.Errorf("smtp-host needs a valid smtp-from: %v", e)
+		}
+	}
 	return cfg, err
 }
 
@@ -144,6 +184,39 @@ func (v list) Set(s string) error {
 		if item = strings.TrimSpace(item); item != "" {
 			*v.s = append(*v.s, item)
 		}
+	}
+	return nil
+}
+
+// prefixes is a flag.Value for a comma-separated list of IPs and CIDRs.
+type prefixes struct{ p *[]netip.Prefix }
+
+func (v prefixes) String() string {
+	if v.p == nil {
+		return ""
+	}
+	var s []string
+	for _, p := range *v.p {
+		s = append(s, p.String())
+	}
+	return strings.Join(s, ",")
+}
+
+func (v prefixes) Set(s string) error {
+	*v.p = nil
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			a, aerr := netip.ParseAddr(item)
+			if aerr != nil {
+				return fmt.Errorf("%q is not an IP or CIDR", item)
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		*v.p = append(*v.p, p.Masked())
 	}
 	return nil
 }
@@ -178,7 +251,67 @@ func newHandler(cfg config, st *store.SQLite, assets fs.FS, now func() time.Time
 		return nil, err
 	}
 	cfg.api.Login = a.LoginEnabled()
-	return server.New(assets, a.API(api.New(st, cfg.api, now)), a.Routes()), nil
+	cfg.server.Now = now
+	return server.Wrap(server.New(assets, a.API(api.New(st, cfg.api, now)), a.Routes()), cfg.server), nil
+}
+
+// newServer returns the HTTP server for handler, with TLS configured when a
+// certificate or ACME domains are given.
+func newServer(cfg config, handler http.Handler) (*http.Server, error) {
+	srv := &http.Server{
+		Addr:              net.JoinHostPort(cfg.address, strconv.Itoa(cfg.port)),
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		// Bounds slow request bodies; file part uploads extend it per request.
+		ReadTimeout: time.Minute,
+		IdleTimeout: 2 * time.Minute,
+	}
+	switch {
+	case cfg.tlsCert != "":
+		cert, err := tls.LoadX509KeyPair(cfg.tlsCert, cfg.tlsKey)
+		if err != nil {
+			return nil, err
+		}
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	case len(cfg.acmeDomains) > 0:
+		m := &autocert.Manager{
+			Prompt:     autocert.AcceptTOS,
+			HostPolicy: autocert.HostWhitelist(cfg.acmeDomains...),
+			Cache:      autocert.DirCache(filepath.Join(cfg.dataDir, "acme")),
+			Email:      cfg.acmeEmail,
+		}
+		srv.TLSConfig = m.TLSConfig()
+		srv.TLSConfig.MinVersion = tls.VersionTLS12
+	}
+	return srv, nil
+}
+
+// serve accepts connections on ln, over TLS when srv has a TLS config.
+func serve(srv *http.Server, ln net.Listener) error {
+	if srv.TLSConfig != nil {
+		return srv.ServeTLS(ln, "", "")
+	}
+	return srv.Serve(ln)
+}
+
+// serveMetrics serves m on /metrics at addr until the process ends.
+func serveMetrics(addr string, m *server.Metrics) {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", m.Handler())
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	log.Printf("metrics on %s", addr)
+	log.Fatal(srv.ListenAndServe())
+}
+
+// startMailer starts the notification mailer when an SMTP relay is set and
+// hands it to the API; it runs until ctx is done.
+func startMailer(ctx context.Context, cfg *config) {
+	if cfg.mail.Host == "" {
+		return
+	}
+	m := notify.NewMailer(cfg.mail)
+	go m.Run(ctx)
+	cfg.api.Notify = m.Notify
 }
 
 // minTextBytes is the smallest padded meta plaintext (see envelope.pad); a
@@ -239,25 +372,31 @@ func main() {
 		}
 	}
 	emit := events.Audit(audit)
+	if cfg.metricsAddr != "" {
+		m := server.NewMetrics()
+		cfg.server.Metrics = m
+		emit = events.Fanout(emit, m.Emit)
+		go serveMetrics(cfg.metricsAddr, m)
+	}
 	if cfg.webhookURL != "" {
 		wh := notify.NewWebhook(cfg.webhookURL, cfg.webhookSecret)
 		go wh.Run(context.Background())
 		emit = events.Fanout(emit, wh.Emit)
 	}
+	startMailer(context.Background(), &cfg)
 	handler, err := newHandler(cfg, st, assets, time.Now, emit)
 	if err != nil {
 		log.Fatal(err)
 	}
 	go sweepEvery(context.Background(), st, time.Minute, emit)
-	addr := net.JoinHostPort(cfg.address, strconv.Itoa(cfg.port))
-	log.Printf("repass-server listening on %s", addr)
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		// Bounds slow request bodies; file part uploads extend it per request.
-		ReadTimeout: time.Minute,
-		IdleTimeout: 2 * time.Minute,
+	srv, err := newServer(cfg, handler)
+	if err != nil {
+		log.Fatal(err)
 	}
-	log.Fatal(srv.ListenAndServe())
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("repass-server listening on %s (TLS %v)", srv.Addr, srv.TLSConfig != nil)
+	log.Fatal(serve(srv, ln))
 }

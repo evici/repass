@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { type Browser, expect, type Page, type Request, test } from '@playwright/test'
+import type { Browser, Page, Request } from '@playwright/test'
+import { expect, test } from './fixtures.ts'
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex')
 

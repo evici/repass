@@ -1,5 +1,5 @@
 // Package events defines the audit events repass emits and fans them out to
-// the audit log, the webhook, and (later) email and metrics.
+// the audit log, the webhook, and metrics.
 package events
 
 import (
@@ -64,7 +64,8 @@ func IDHash(id string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// ClientIP is the peer address of r without the port.
+// ClientIP is the client address of r without the port: the peer, or the
+// forwarded client when the peer is a trusted proxy (server.Wrap rewrites RemoteAddr).
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

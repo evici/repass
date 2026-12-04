@@ -74,6 +74,7 @@ func newStack(t *testing.T, flags ...string) *stack {
 	}
 	t.Cleanup(func() { st.Close() })
 	s.st, s.emit = st, events.Audit(&s.audit)
+	startMailer(t.Context(), &cfg)
 	if h, err = newHandler(cfg, st, fstest.MapFS{"index.html": {Data: []byte("spa")}}, s.clock, s.emit); err != nil {
 		t.Fatal(err)
 	}

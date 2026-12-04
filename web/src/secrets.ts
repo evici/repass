@@ -75,6 +75,7 @@ export async function createSecret(input: {
   password: string
   expiresIn: number
   oneTime: boolean
+  notify?: boolean
   onProgress?: (fraction: number) => void
 }): Promise<CreatedSecret> {
   const key = newKey(input.password !== '')
@@ -88,6 +89,7 @@ export async function createSecret(input: {
     verifier: toB64(ks.verifier),
     key_verifier: toB64(ks.keyVerifier),
     ...(fileSize !== undefined && { file_size: fileSize }),
+    ...(input.notify && { notify: true }),
   })
   if (input.file && res.upload_token) {
     const job: FileJob = { op: 'upload', keys: ks, file: input.file, id: res.id, token: res.upload_token }

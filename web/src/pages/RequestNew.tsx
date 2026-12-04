@@ -8,7 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Switch } from '@/components/ui/switch'
 import { type CreatedRequest, createRequest, inboxURL, respondURL } from '@/requests'
 
 const DEFAULT_EXPIRY = 86400
@@ -21,6 +22,7 @@ export function RequestNew() {
   const [loadFailed, setLoadFailed] = useState(false)
   const [label, setLabel] = useState('')
   const [expiry, setExpiry] = useState(String(DEFAULT_EXPIRY))
+  const [notify, setNotify] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [created, setCreated] = useState<CreatedRequest | null>(null)
@@ -74,7 +76,7 @@ export function RequestNew() {
     setError('')
     setBusy(true)
     try {
-      setCreated(await createRequest({ label: label.trim(), expiresIn: Number(expiry) }))
+      setCreated(await createRequest({ label: label.trim(), expiresIn: Number(expiry), notify: notify && config.auth.notify }))
     } catch (err) {
       const known = err instanceof ApiError && (err.code === 'network' || err.code === 'auth_required')
       setError(t(known ? `errors.${err.code as 'network' | 'auth_required'}` : 'errors.generic'))
@@ -107,21 +109,22 @@ export function RequestNew() {
             </div>
             <div className="grid gap-2">
               <Label htmlFor="expiry">{t('create.expiry')}</Label>
-              <Select value={expiry} onValueChange={setExpiry}>
-                <SelectTrigger id="expiry" className="w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {config.expiry_presets
-                    .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
-                    .map((p) => (
-                      <SelectItem key={p} value={String(p)}>
-                        {t(`create.expiry_${p}`)}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+              <NativeSelect id="expiry" className="w-40" value={expiry} onChange={(e) => setExpiry(e.target.value)}>
+                {config.expiry_presets
+                  .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
+                  .map((p) => (
+                    <option key={p} value={String(p)}>
+                      {t(`create.expiry_${p}`)}
+                    </option>
+                  ))}
+              </NativeSelect>
             </div>
+            {config.auth.notify && (
+              <div className="flex items-center gap-3">
+                <Switch id="notify" checked={notify} onCheckedChange={setNotify} />
+                <Label htmlFor="notify">{t('requestNew.notify')}</Label>
+              </div>
+            )}
             {error && (
               <Alert variant="destructive">
                 <AlertDescription>{error}</AlertDescription>

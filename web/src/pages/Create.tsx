@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { NativeSelect } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { FileDrop } from '@/components/FileDrop'
@@ -42,6 +42,7 @@ export function Create() {
   const [oneTime, setOneTime] = useState(true)
   const [password, setPassword] = useState('')
   const [split, setSplit] = useState(false)
+  const [notify, setNotify] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [created, setCreated] = useState<{ secret: CreatedSecret; split: boolean; oneTime: boolean; expiresAt: number } | null>(
@@ -97,7 +98,7 @@ export function Create() {
     }
     setBusy(true)
     try {
-      const secret = await createSecret({ text, file, password, expiresIn, oneTime, onProgress: setProgress })
+      const secret = await createSecret({ text, file, password, expiresIn, oneTime, notify: notify && config.auth.notify, onProgress: setProgress })
       setCreated({ secret, split, oneTime, expiresAt: Date.now() + expiresIn * 1000 })
     } catch (err) {
       if (file && err instanceof ApiError && err.code === 'too_large') {
@@ -145,21 +146,16 @@ export function Create() {
             <div className="grid gap-2">
               <Label htmlFor="expiry">{t('create.expiry')}</Label>
               <div className="flex flex-wrap gap-2">
-                <Select value={expiry} onValueChange={setExpiry}>
-                  <SelectTrigger id="expiry" className="w-40">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {config.expiry_presets
-                      .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
-                      .map((p) => (
-                        <SelectItem key={p} value={String(p)}>
-                          {t(`create.expiry_${p}`)}
-                        </SelectItem>
-                      ))}
-                    {config.allow_custom_expiry && <SelectItem value="custom">{t('create.expiryCustom')}</SelectItem>}
-                  </SelectContent>
-                </Select>
+                <NativeSelect id="expiry" className="w-40" value={expiry} onChange={(e) => setExpiry(e.target.value)}>
+                  {config.expiry_presets
+                    .filter((p): p is 3600 | 86400 | 604800 => [3600, 86400, 604800].includes(p))
+                    .map((p) => (
+                      <option key={p} value={String(p)}>
+                        {t(`create.expiry_${p}`)}
+                      </option>
+                    ))}
+                  {config.allow_custom_expiry && <option value="custom">{t('create.expiryCustom')}</option>}
+                </NativeSelect>
                 {expiry === 'custom' && (
                   <>
                     <Input
@@ -170,18 +166,18 @@ export function Create() {
                       aria-label={t('create.customAmount')}
                       className="w-24"
                     />
-                    <Select value={String(customUnit)} onValueChange={(v) => setCustomUnit(Number(v) as Unit)}>
-                      <SelectTrigger className="w-32" aria-label={t('create.expiry')}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {UNITS.map((u) => (
-                          <SelectItem key={u} value={String(u)}>
-                            {t(`create.unit_${u}`)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <NativeSelect
+                      className="w-32"
+                      aria-label={t('create.expiry')}
+                      value={String(customUnit)}
+                      onChange={(e) => setCustomUnit(Number(e.target.value) as Unit)}
+                    >
+                      {UNITS.map((u) => (
+                        <option key={u} value={String(u)}>
+                          {t(`create.unit_${u}`)}
+                        </option>
+                      ))}
+                    </NativeSelect>
                   </>
                 )}
               </div>
@@ -209,6 +205,13 @@ export function Create() {
               </div>
               <p className="text-sm text-muted-foreground">{t('create.splitHint')}</p>
             </div>
+
+            {config.auth.notify && (
+              <div className="flex items-center gap-3">
+                <Switch id="notify" checked={notify} onCheckedChange={setNotify} />
+                <Label htmlFor="notify">{t('create.notify')}</Label>
+              </div>
+            )}
 
             {progress !== null && (
               <div className="grid gap-2">

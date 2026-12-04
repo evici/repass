@@ -347,6 +347,7 @@ type Opened struct {
 	DownloadToken string // set when HasFile; valid for DownloadTTL
 	EphPub        []byte // set for a request's answer
 	ExpiresAt     time.Time
+	NotifyEmail   string // the creator's email on the first open when they asked to be told; else ""
 }
 
 // OpenSecret returns a secret's meta to a holder of its verifiers. One-time
@@ -369,9 +370,10 @@ func (s *SQLite) openSecret(ctx context.Context, id string, keyVerifier, verifie
 	var verifierHash, keyVerifierHash []byte
 	var expires int64
 	var failed int
-	err = tx.QueryRowContext(ctx, `SELECT meta, verifier_hash, key_verifier_hash, failed_attempts, one_time, has_file, file_size, expires_at, eph_pub
+	var notify string
+	err = tx.QueryRowContext(ctx, `SELECT meta, verifier_hash, key_verifier_hash, failed_attempts, one_time, has_file, file_size, expires_at, eph_pub, notify_email
 		FROM secrets WHERE id = ? AND state = 'available' AND (eph_pub IS NOT NULL) = ?`, id, answer).
-		Scan(&o.Meta, &verifierHash, &keyVerifierHash, &failed, &o.OneTime, &o.HasFile, &o.FileSize, &expires, &o.EphPub)
+		Scan(&o.Meta, &verifierHash, &keyVerifierHash, &failed, &o.OneTime, &o.HasFile, &o.FileSize, &expires, &o.EphPub, &notify)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && ms(now) >= expires) {
 		return Opened{}, ErrNotFound
 	}
@@ -396,10 +398,12 @@ func (s *SQLite) openSecret(ctx context.Context, id string, keyVerifier, verifie
 		}
 		return Opened{}, ErrWrongPassword
 	}
+	// The notify email is handed over once, on the first open, and then forgotten.
+	o.NotifyEmail = notify
 	if o.OneTime {
-		_, err = tx.ExecContext(ctx, `UPDATE secrets SET state = 'opened', meta = NULL, opened_at = ?, open_count = 1 WHERE id = ?`, ms(now), id)
+		_, err = tx.ExecContext(ctx, `UPDATE secrets SET state = 'opened', meta = NULL, opened_at = ?, open_count = 1, notify_email = '' WHERE id = ?`, ms(now), id)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE secrets SET open_count = open_count + 1, opened_at = COALESCE(opened_at, ?) WHERE id = ?`, ms(now), id)
+		_, err = tx.ExecContext(ctx, `UPDATE secrets SET open_count = open_count + 1, opened_at = COALESCE(opened_at, ?), notify_email = '' WHERE id = ?`, ms(now), id)
 	}
 	if err != nil {
 		return Opened{}, err
@@ -419,7 +423,7 @@ func (s *SQLite) openSecret(ctx context.Context, id string, keyVerifier, verifie
 func (s *SQLite) failAttempt(ctx context.Context, tx *sql.Tx, id string, burn bool) error {
 	q := `UPDATE secrets SET failed_attempts = failed_attempts + 1 WHERE id = ?`
 	if burn {
-		q = `UPDATE secrets SET failed_attempts = failed_attempts + 1, state = 'burned', burn_reason = 'attempts', meta = NULL WHERE id = ?`
+		q = `UPDATE secrets SET failed_attempts = failed_attempts + 1, state = 'burned', burn_reason = 'attempts', meta = NULL, notify_email = '' WHERE id = ?`
 	}
 	if _, err := tx.ExecContext(ctx, q, id); err != nil {
 		return err
@@ -526,7 +530,7 @@ func (s *SQLite) Burn(ctx context.Context, id, statusToken string, now time.Time
 	if st, err = s.Status(ctx, id, statusToken, now); err != nil {
 		return Status{}, false, err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL
+	res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL, notify_email = ''
 		WHERE id = ? AND state IN ('pending', 'available') AND expires_at > ?`, id, ms(now))
 	if err != nil {
 		return st, false, err
@@ -612,7 +616,7 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 	var expired []Expired
 	for _, d := range secrets {
 		// The state guard skips a secret burned since the select.
-		res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'expired', meta = NULL, upload_hash = NULL
+		res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'expired', meta = NULL, upload_hash = NULL, notify_email = ''
 			WHERE id = ? AND state IN ('pending', 'available')`, d.ID)
 		if err != nil {
 			return expired, err
@@ -652,7 +656,7 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE expires_at <= ?`, ms(now.Add(-TombstoneTTL))); err != nil {
 		return expired, err
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE requests SET state = 'expired', label = NULL WHERE state = 'open' AND expires_at <= ?`, ms(now)); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE requests SET state = 'expired', label = NULL, notify_email = '' WHERE state = 'open' AND expires_at <= ?`, ms(now)); err != nil {
 		return expired, err
 	}
 	expired = append(expired, requests...)

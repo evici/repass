@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { type Browser, expect, type Page, type Request, test } from '@playwright/test'
+import type { Browser, Page, Request } from '@playwright/test'
+import { expect, test } from './fixtures.ts'
 
 const vectors = JSON.parse(readFileSync(new URL('../../testdata/vectors/envelope.json', import.meta.url), 'utf8'))
 const hexToB64 = (h: string) => Buffer.from(h, 'hex').toString('base64url')
@@ -13,8 +14,7 @@ async function createSecret(page: Page, opts: { text: string; password?: string;
   await page.goto('/')
   await page.getByLabel('Secret', { exact: true }).fill(opts.text)
   if (opts.expiry) {
-    await page.getByLabel('Expires after').click()
-    await page.getByRole('option', { name: opts.expiry }).click()
+    await page.getByLabel('Expires after').selectOption({ label: opts.expiry })
   }
   if (opts.password) await page.getByLabel(/Extra password/).fill(opts.password)
   if (opts.split) await page.getByLabel('Send the key separately').click()
@@ -186,8 +186,7 @@ test('create validates length and custom expiry before sending', async ({ page }
   await expect(page.getByText('This secret is too long.')).toBeVisible()
 
   await page.getByLabel('Secret', { exact: true }).fill('custom expiry')
-  await page.getByLabel('Expires after').first().click()
-  await page.getByRole('option', { name: 'Custom' }).click()
+  await page.getByLabel('Expires after').first().selectOption({ label: 'Custom' })
   await page.getByLabel('Amount').fill('31')
   await page.getByRole('button', { name: 'Create secret link' }).click()
   await expect(page.getByText('Choose between 1 minute and 30 days.')).toBeVisible()

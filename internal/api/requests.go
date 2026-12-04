@@ -23,6 +23,7 @@ func (a *api) createRequest(w http.ResponseWriter, r *http.Request) {
 		ExpiresIn    *int64  `json:"expires_in"`
 		RespondProof string  `json:"respond_proof"`
 		Label        *string `json:"label"`
+		Notify       bool    `json:"notify"`
 	}
 	if !decode(w, r, a.metaBodyLimit(), &req) {
 		return
@@ -45,7 +46,7 @@ func (a *api) createRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.now()
 	expires := now.Add(time.Duration(*req.ExpiresIn) * time.Second)
-	c, err := a.st.CreateRequest(r.Context(), store.NewRequest{Label: label, Proof: proof, ExpiresAt: expires}, now)
+	c, err := a.st.CreateRequest(r.Context(), store.NewRequest{Label: label, Proof: proof, ExpiresAt: expires, NotifyEmail: a.notifyEmail(r, req.Notify)}, now)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -107,6 +108,7 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.emit(r, events.RequestAnswered, id, events.Event{HasFile: new(ns.HasFile), ExpiresAt: new(expires)})
+	a.notifyAnswer(r, id) // a no-op for a file answer until its upload completes
 	resp := map[string]string{}
 	if token != "" {
 		resp["upload_token"] = token

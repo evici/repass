@@ -130,11 +130,25 @@ func (a *Auth) LoginEnabled() bool { return a.oauth != nil }
 
 type actorKey struct{}
 
+type caller struct {
+	actor   string
+	session bool // identified by a login session, so actor is an email
+}
+
 // Actor returns the caller identified by API: a login email, an API token's
 // name, or "" for an anonymous caller.
 func Actor(ctx context.Context) string {
-	s, _ := ctx.Value(actorKey{}).(string)
-	return s
+	c, _ := ctx.Value(actorKey{}).(caller)
+	return c.actor
+}
+
+// LoginEmail returns the email of a caller identified by a login session,
+// or "" for an API token or an anonymous caller.
+func LoginEmail(ctx context.Context) string {
+	if c, _ := ctx.Value(actorKey{}).(caller); c.session {
+		return c.actor
+	}
+	return ""
 }
 
 func writeError(w http.ResponseWriter, code int, errCode string) {
@@ -149,33 +163,33 @@ func writeError(w http.ResponseWriter, code int, errCode string) {
 // token is rejected with 401 rather than treated as anonymous.
 func (a *Auth) API(next http.Handler) http.Handler {
 	return a.origin.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := a.identify(r)
+		c, ok := a.identify(r)
 		if !ok {
 			a.emit(r, events.AuthDenied, "", "invalid_token")
 			writeError(w, http.StatusUnauthorized, "invalid_token")
 			return
 		}
-		if actor != "" {
-			r = r.WithContext(context.WithValue(r.Context(), actorKey{}, actor))
+		if c.actor != "" {
+			r = r.WithContext(context.WithValue(r.Context(), actorKey{}, c))
 		}
 		next.ServeHTTP(w, r)
 	}))
 }
 
-func (a *Auth) identify(r *http.Request) (string, bool) {
+func (a *Auth) identify(r *http.Request) (caller, bool) {
 	if scheme, tok, _ := strings.Cut(r.Header.Get("Authorization"), " "); strings.EqualFold(scheme, "Bearer") {
 		name := a.tokenName(tok)
-		return name, name != ""
+		return caller{actor: name}, name != ""
 	}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
-		return "", true
+		return caller{}, true
 	}
 	email, err := a.sessions.Session(r.Context(), c.Value, a.now())
 	if err != nil {
-		return "", true // expired or unknown: anonymous
+		return caller{}, true // expired or unknown: anonymous
 	}
-	return email, true
+	return caller{actor: email, session: true}, true
 }
 
 // tokenName compares tok with every configured token in constant time.

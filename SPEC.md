@@ -1,6 +1,6 @@
 # repass: specification (v1)
 
-Status: proposed. The cryptographic format is implemented in `internal/envelope` and pinned by `testdata/vectors/envelope.json`. The rest is not implemented yet.
+Status: proposed. The cryptographic format is implemented in `internal/envelope` and pinned by `testdata/vectors/envelope.json`. Implementation progress is tracked in PLAN.md.
 
 ## Intent
 
@@ -84,7 +84,7 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 
 | Method & path | Auth | Purpose |
 |---|---|---|
-| `GET /api/config` | none | Limits, expiry presets, custom-expiry policy, enabled features, and `auth: {required, login, user}`: `login` is true when OIDC is configured; `user` is the caller's login email or API token name, else null |
+| `GET /api/config` | none | Limits, expiry presets, custom-expiry policy, enabled features, and `auth: {required, login, user, notify}`: `login` is true when OIDC is configured; `user` is the caller's login email or API token name, else null; `notify` is true when the caller has a login session and an SMTP relay is set |
 | `POST /api/secrets` | create-gate | `{expires_in, one_time, meta, verifier, key_verifier, file_size?, notify?}` → `201 {id, status_token, upload_token?}`. `expires_in` is in seconds; `one_time` defaults to true |
 | `PUT /api/secrets/{id}/file/{part}` | `Authorization: Upload <token>` | Append the next sequential part (≤ 4 MiB + overhead) |
 | `POST /api/secrets/{id}/file/complete` | Upload token | Seals the upload; the declared size must match |
@@ -104,6 +104,8 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 
 - **create-gate:** open to anyone unless `--require-auth` is set. With it, creating needs a session cookie or `Authorization: Bearer <api-token>`; an anonymous create gets `401 auth_required`. A wrong bearer token gets `401 invalid_token` on any API call, with or without `--require-auth`.
 - **Responding to a request** never requires auth.
+- **notify:** `true` in a create asks for an email to the creator's login email on the secret's first open, or when the request's answer is available (a file answer once its upload completes). It is ignored without a login session or without `--smtp-host`.
+- **Rate limits:** per client IP (IPv6 per /64), `--rate-limit-create` (default 30/min) covers `POST /api/secrets`, `POST /api/requests`, and `POST /api/requests/{id}/response`; `--rate-limit-open` (default 60/min) covers both opens. Over the limit: `429 rate_limited` with `Retry-After`.
 - **Secret states:** `pending` (file not yet uploaded), `available`, `opened` (one-time and consumed), `burned`, `expired`.
 - **Request states:** `open`, `answered`, `opened`, `burned`, `expired`.
 
@@ -171,7 +173,7 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 - R11.5 API tokens are given as `--api-token name:secret,…`, compared in constant time, and the token name is recorded as the actor.
 
 **R12 Notifications.**
-- R12.1 A logged-in creator who opted in receives an email when the secret is opened or the request is answered. The email contains the id_hash and time only.
+- R12.1 A logged-in creator who opted in receives an email when the secret is opened (the first open only) or the request is answered. The email contains the id_hash and time only.
 - R12.2 Anonymous creators cannot opt in: the API ignores `notify` without a session.
 - R12.3 When `--webhook-url` is set, every event is POSTed with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Failed deliveries are retried 3 times with backoff. The queue is in memory and is lost on restart, which is documented.
 
@@ -205,5 +207,5 @@ Each requirement lists its scenarios. The acceptance oracle is the test named in
 
 - **A1.** The Go module path is `repass`, to be renamed when the public repo exists.
 - **A2.** WebCrypto X25519 is available in current Chrome, Firefox, and Safari. Verify it in the T9 e2e tests across all three Playwright browsers.
-- **A3.** Radix/shadcn components work under CSP without `'unsafe-inline'` in `style-src`. If not, allow `style-src-attr 'unsafe-inline'` only. Verify in T13.
+- **A3.** Radix/shadcn components work under CSP without `'unsafe-inline'` in `style-src`. Checked in T13: Radix Select's scroll lock injects `<style>` elements, so the UI uses a native `<select>` instead; everything else runs under `style-src 'self'` with no violations (e2e fixture).
 - **A4.** A decrypted download is assembled as a Blob, which browsers may spill to disk. The File System Access API is not used in v1.

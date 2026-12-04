@@ -36,6 +36,7 @@ type Store interface {
 	Respond(ctx context.Context, id string, proof []byte, ns store.NewSecret, now time.Time) (string, time.Time, error)
 	OpenRequest(ctx context.Context, id, manageToken string, keyVerifier, verifier []byte, now time.Time) (store.Opened, error)
 	BurnRequest(ctx context.Context, id, manageToken string, now time.Time) (store.Request, bool, error)
+	TakeAnswerNotify(ctx context.Context, id string) (string, error)
 }
 
 type Config struct {
@@ -46,6 +47,9 @@ type Config struct {
 	RequireAuth       bool               // creating needs a login session or an API token
 	Login             bool               // OIDC login is configured
 	Emit              func(events.Event) // receives audit events; nil drops them
+	// Notify emails a creator who opted in (secret.opened, request.answered).
+	// nil disables notifications, and then notify in a create is ignored.
+	Notify func(to string, e events.Event)
 }
 
 const (
@@ -166,7 +170,8 @@ func (a *api) config(w http.ResponseWriter, r *http.Request) {
 		"allow_custom_expiry": a.cfg.AllowCustomExpiry,
 		"min_expiry":          minExpiry,
 		"max_expiry":          int64(a.cfg.MaxExpiry / time.Second),
-		"auth":                map[string]any{"required": a.cfg.RequireAuth, "login": a.cfg.Login, "user": user},
+		"auth": map[string]any{"required": a.cfg.RequireAuth, "login": a.cfg.Login, "user": user,
+			"notify": a.notifyEmail(r, true) != ""},
 	})
 }
 
@@ -178,6 +183,35 @@ func (a *api) emit(r *http.Request, name, id string, e events.Event) {
 	e.TS, e.Event, e.IDHash = a.now(), name, events.IDHash(id)
 	e.Actor, e.IP = auth.Actor(r.Context()), events.ClientIP(r)
 	a.cfg.Emit(e)
+}
+
+// notifyEmail is the address to notify for a create that asked for it: the
+// caller's login email when notifications are enabled, else "". API tokens
+// and anonymous callers cannot opt in.
+func (a *api) notifyEmail(r *http.Request, want bool) string {
+	if !want || a.cfg.Notify == nil {
+		return ""
+	}
+	return auth.LoginEmail(r.Context())
+}
+
+// notify emails to (if set) that the event name happened to id now.
+func (a *api) notify(to, name, id string) {
+	if to != "" {
+		a.cfg.Notify(to, events.Event{TS: a.now(), Event: name, IDHash: events.IDHash(id)})
+	}
+}
+
+// notifyAnswer emails the requester, if they asked, once id's answer is available.
+func (a *api) notifyAnswer(r *http.Request, id string) {
+	if a.cfg.Notify == nil {
+		return
+	}
+	to, err := a.st.TakeAnswerNotify(r.Context(), id)
+	if err != nil {
+		log.Printf("api: notify: %v", err)
+	}
+	a.notify(to, events.RequestAnswered, id)
 }
 
 // gate enforces the create-gate (RequireAuth). On refusal it writes 401 and returns false.
@@ -213,6 +247,7 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 		Verifier    string `json:"verifier"`
 		KeyVerifier string `json:"key_verifier"`
 		FileSize    *int64 `json:"file_size"` // ciphertext stream bytes; present for file secrets
+		Notify      bool   `json:"notify"`
 	}
 	if !decode(w, r, a.metaBodyLimit(), &req) {
 		return
@@ -228,6 +263,7 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 	now := a.now()
 	ns.OneTime = req.OneTime == nil || *req.OneTime
 	ns.ExpiresAt = now.Add(time.Duration(*req.ExpiresIn) * time.Second)
+	ns.NotifyEmail = a.notifyEmail(r, req.Notify)
 	c, err := a.st.CreateSecret(r.Context(), ns, now)
 	if err != nil {
 		writeStoreError(w, err)
@@ -321,6 +357,9 @@ func (a *api) openSecret(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	o, err := a.st.OpenSecret(r.Context(), id, keyVerifier, verifier, a.now())
 	a.emitOpen(r, id, o, err, events.SecretOpened, events.SecretBurned)
+	if err == nil {
+		a.notify(o.NotifyEmail, events.SecretOpened, id)
+	}
 	writeOpened(w, o, err)
 }
 
@@ -454,10 +493,12 @@ func (a *api) uploadPart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) completeUpload(w http.ResponseWriter, r *http.Request) {
-	if err := a.st.CompleteUpload(r.Context(), r.PathValue("id"), authToken(r, "Upload"), a.now()); err != nil {
+	id := r.PathValue("id")
+	if err := a.st.CompleteUpload(r.Context(), id, authToken(r, "Upload"), a.now()); err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	a.notifyAnswer(r, id) // a file answer is answered once its upload is complete
 	noContent(w)
 }
 

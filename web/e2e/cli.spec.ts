@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures.ts'
 
 // R15.3: the CLI (bin/repass, built by make build) and the web UI open each other's secrets.
 const cli = (baseURL: string, args: string[], input = '') =>

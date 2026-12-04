@@ -16,6 +16,8 @@ type NewRequest struct {
 	Label     []byte // sealed label; nil when there is none
 	Proof     []byte // respond proof; its hash is stored
 	ExpiresAt time.Time
+
+	NotifyEmail string // the requester's login email when they asked to be told about the answer
 }
 
 type CreatedRequest struct {
@@ -25,9 +27,9 @@ type CreatedRequest struct {
 
 func (s *SQLite) CreateRequest(ctx context.Context, nr NewRequest, now time.Time) (CreatedRequest, error) {
 	c := CreatedRequest{ID: random(16), ManageToken: random(32)}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO requests (id, state, label, proof_hash, manage_hash, created_at, expires_at)
-		VALUES (?, 'open', ?, ?, ?, ?, ?)`,
-		c.ID, nr.Label, hash(nr.Proof), hash([]byte(c.ManageToken)), ms(now), ms(nr.ExpiresAt))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO requests (id, state, label, proof_hash, manage_hash, created_at, expires_at, notify_email)
+		VALUES (?, 'open', ?, ?, ?, ?, ?, ?)`,
+		c.ID, nr.Label, hash(nr.Proof), hash([]byte(c.ManageToken)), ms(now), ms(nr.ExpiresAt), nr.NotifyEmail)
 	if err != nil {
 		return CreatedRequest{}, err
 	}
@@ -164,6 +166,30 @@ func (s *SQLite) Respond(ctx context.Context, id string, proof []byte, ns NewSec
 	return c.UploadToken, r.ExpiresAt, tx.Commit()
 }
 
+// TakeAnswerNotify returns the requester's notify email once the request's
+// answer is available, and clears it, so it is handed over at most once.
+// It returns "" for anything else, including a plain secret's id.
+func (s *SQLite) TakeAnswerNotify(ctx context.Context, id string) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var email string
+	err = tx.QueryRowContext(ctx, `SELECT r.notify_email FROM requests r JOIN secrets a ON a.id = r.id AND a.eph_pub IS NOT NULL
+		WHERE r.id = ? AND a.state = 'available'`, id).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && email == "") {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE requests SET notify_email = '' WHERE id = ?`, id); err != nil {
+		return "", err
+	}
+	return email, tx.Commit()
+}
+
 // OpenRequest opens a request's answer for the holder of its manage token,
 // like OpenSecret. Burn and expiry reach the answer too, so its own state decides.
 func (s *SQLite) OpenRequest(ctx context.Context, id, manageToken string, keyVerifier, verifier []byte, now time.Time) (Opened, error) {
@@ -190,7 +216,7 @@ func (s *SQLite) BurnRequest(ctx context.Context, id, manageToken string, now ti
 	if r.State != "open" && r.State != "answered" {
 		return r, false, nil
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE requests SET state = 'burned', label = NULL WHERE id = ?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE requests SET state = 'burned', label = NULL, notify_email = '' WHERE id = ?`, id); err != nil {
 		return r, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL

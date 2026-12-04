@@ -4,6 +4,7 @@ export interface AuthState {
   required: boolean // creating needs a login or an API token
   login: boolean // OIDC login is configured
   user: string | null // the logged-in email
+  notify: boolean // the caller can ask to be emailed (logged in, and email is set up)
 }
 
 export interface Config {
@@ -23,6 +24,7 @@ export interface CreateSecretRequest {
   verifier: string
   key_verifier: string
   file_size?: number // ciphertext stream bytes, for a file secret
+  notify?: boolean // email the logged-in creator on the first open
 }
 
 export interface OpenedSecret {
@@ -145,7 +147,7 @@ export async function fileStream(id: string, downloadToken: string): Promise<Rea
 
 const requestPath = (id: string) => `/api/requests/${encodeURIComponent(id)}`
 
-export const createRequest = (req: { expires_in: number; respond_proof: string; label?: string }) =>
+export const createRequest = (req: { expires_in: number; respond_proof: string; label?: string; notify?: boolean }) =>
   call<{ id: string; manage_token: string }>('POST', '/api/requests', req)
 
 export const requestInfo = (id: string) => call<RequestInfo>('GET', requestPath(id))

@@ -409,7 +409,7 @@ func TestConfig(t *testing.T) {
 		"allow_custom_expiry": false,
 		"min_expiry":          float64(60),
 		"max_expiry":          float64(48 * 3600),
-		"auth":                map[string]any{"required": false, "login": false, "user": nil},
+		"auth":                map[string]any{"required": false, "login": false, "user": nil, "notify": false},
 	}
 	gotJSON, _ := json.Marshal(out)
 	wantJSON, _ := json.Marshal(want)

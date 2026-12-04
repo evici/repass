@@ -1,5 +1,5 @@
 // Package notify delivers events outside the server: the admin webhook and
-// (T12) email.
+// email notifications.
 package notify
 
 import (
