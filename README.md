@@ -4,6 +4,8 @@ repass is a self-hosted service for sharing secrets and files. The browser or th
 
 Demo: <https://pass.jarvis.lt>
 
+<p align="center"><img src="docs/screenshot.png" width="900" alt="repass: a secret typed into the share form, and the one-time link and private status link it creates"></p>
+
 - Text and files up to 100 MB, one-time or readable until expiry (1 hour, 1 day, 1 week, or a custom expiry up to 30 days).
 - An optional extra password (Argon2id). After 10 wrong passwords the secret is burned.
 - An optional link/key split, so the link and the key can travel over different channels.
