@@ -337,6 +337,71 @@ func TestUploadRetries(t *testing.T) {
 	}
 }
 
+// A server that stops responding fails the command instead of hanging it.
+func TestHungServerTimesOut(t *testing.T) {
+	defer func(d time.Duration) { stallTimeout = d }(stallTimeout)
+	stallTimeout = 50 * time.Millisecond
+	release := make(chan struct{})
+	rc := &recorder{}
+	rc.fake = func(_ int, _ http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+		return true
+	}
+	srv := newServer(t, rc.wrap)
+	defer close(release)
+	done := make(chan result, 1)
+	go func() { done <- cli(t, srv, "x", nil, nil, "send") }()
+	select {
+	case r := <-done:
+		fails(t, r, "stopped responding")
+	case <-time.After(10 * time.Second):
+		t.Fatal("send hung")
+	}
+}
+
+// A download that stalls midway fails instead of hanging, and leaves no file.
+func TestStalledDownloadTimesOut(t *testing.T) {
+	defer func(d time.Duration) { stallTimeout = d }(stallTimeout)
+	release := make(chan struct{})
+	defer close(release)
+	srv := newServer(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/file") {
+				h.ServeHTTP(w, r)
+				return
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			w.WriteHeader(rec.Code)
+			w.Write(rec.Body.Bytes()[:100_000]) // part of the stream, then silence
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		})
+	})
+	src := t.TempDir()
+	writeRandom(t, filepath.Join(src, "f.bin"), 200_000)
+	link := lines(ok(t, cli(t, srv, "", nil, nil, "send", filepath.Join(src, "f.bin"))).stdout)[0]
+	stallTimeout = 50 * time.Millisecond
+	dst := t.TempDir()
+	done := make(chan result, 1)
+	go func() { done <- cli(t, srv, "", nil, nil, "get", "-o", filepath.Join(dst, "out.bin"), link) }()
+	select {
+	case r := <-done:
+		fails(t, r, "stopped responding")
+	case <-time.After(10 * time.Second):
+		t.Fatal("get hung")
+	}
+	if entries, _ := os.ReadDir(dst); len(entries) != 0 {
+		t.Fatalf("left %v", entries)
+	}
+}
+
 // sawTwice reports whether r's request line was seen more than once.
 func (rc *recorder) sawTwice(r *http.Request) bool {
 	rc.mu.Lock()

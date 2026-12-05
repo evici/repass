@@ -51,6 +51,13 @@ const retries = 3 // per request, after the first attempt
 
 var retryDelay = time.Second // doubled after each retry
 
+// stallTimeout aborts a request when no bytes move for this long: nothing of
+// the request body sent, no response, or nothing of the response body
+// received. It bounds a hung server without capping slow, large transfers.
+var stallTimeout = time.Minute
+
+var errStalled = errors.New("the server stopped responding")
+
 var b64 = base64.RawURLEncoding
 
 // env is what the command reads and writes; tests replace it.
@@ -397,26 +404,40 @@ func call(ctx context.Context, c *http.Client, method, u string, headers map[str
 	return json.NewDecoder(res.Body).Decode(out)
 }
 
-// do sends a request and returns a 2xx response, or an error.
+// do sends a request and returns a 2xx response, or an error. The request is
+// aborted with errStalled after stallTimeout without progress (see stallTimeout);
+// closing the response body ends the watch.
 func do(ctx context.Context, c *http.Client, method, u string, headers map[string]string, body any) (*http.Response, error) {
-	var r io.Reader
+	var buf []byte
 	ctype := ""
 	switch b := body.(type) {
 	case nil:
 	case []byte:
-		r, ctype = bytes.NewReader(b), "application/octet-stream"
+		buf, ctype = b, "application/octet-stream"
 	default:
-		buf, err := json.Marshal(b)
-		if err != nil {
+		var err error
+		if buf, err = json.Marshal(b); err != nil {
 			return nil, err
 		}
-		r, ctype = bytes.NewReader(buf), "application/json"
+		ctype = "application/json"
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, r)
+	ctx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(stallTimeout, func() { cancel(errStalled) })
+	stop := func() {
+		timer.Stop()
+		cancel(nil)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
+		stop()
 		return nil, err
 	}
 	if ctype != "" {
+		req.Body = io.NopCloser(&progressReader{r: bytes.NewReader(buf), timer: timer})
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(&progressReader{r: bytes.NewReader(buf), timer: timer}), nil
+		}
+		req.ContentLength = int64(len(buf))
 		req.Header.Set("Content-Type", ctype)
 	}
 	for k, v := range headers {
@@ -424,9 +445,12 @@ func do(ctx context.Context, c *http.Client, method, u string, headers map[strin
 	}
 	res, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		stop()
+		return nil, stalled(ctx, err)
 	}
+	timer.Reset(stallTimeout)
 	if res.StatusCode/100 != 2 {
+		defer stop()
 		defer res.Body.Close()
 		var e struct {
 			Error string `json:"error"`
@@ -434,7 +458,56 @@ func do(ctx context.Context, c *http.Client, method, u string, headers map[strin
 		json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&e)
 		return nil, &apiError{status: res.StatusCode, code: e.Error}
 	}
+	res.Body = &progressBody{ReadCloser: res.Body, ctx: ctx, timer: timer, stop: stop}
 	return res, nil
+}
+
+// stalled replaces err with errStalled when the stall timer cancelled ctx.
+func stalled(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errStalled) {
+		return fmt.Errorf("%w (nothing for %s)", errStalled, stallTimeout)
+	}
+	return err
+}
+
+// progressReader restarts the stall timer whenever request body bytes are read.
+type progressReader struct {
+	r     io.Reader
+	timer *time.Timer
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.timer.Reset(stallTimeout)
+	}
+	return n, err
+}
+
+// progressBody restarts the stall timer whenever response bytes arrive, and
+// stops it on Close.
+type progressBody struct {
+	io.ReadCloser
+	ctx   context.Context
+	timer *time.Timer
+	stop  func()
+}
+
+func (p *progressBody) Read(b []byte) (int, error) {
+	n, err := p.ReadCloser.Read(b)
+	if n > 0 {
+		p.timer.Reset(stallTimeout)
+	}
+	if err != nil && err != io.EOF {
+		err = stalled(p.ctx, err)
+	}
+	return n, err
+}
+
+func (p *progressBody) Close() error {
+	err := p.ReadCloser.Close()
+	p.stop()
+	return err
 }
 
 func get(ctx context.Context, args []string, e *env) error {
@@ -615,19 +688,14 @@ func isTerminal(w io.Writer) bool {
 func writeOut(dest string, stdout io.Writer, r io.Reader) error {
 	if dest == "" || dest == "-" {
 		_, err := io.Copy(stdout, r)
-		if err != nil {
-			return fmt.Errorf("decrypt: %w", err)
-		}
-		return nil
+		return copyErr(err)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".repass-*")
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(tmp, r)
-	if err != nil {
-		err = fmt.Errorf("decrypt: %w", err)
-	}
+	err = copyErr(err)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -638,4 +706,13 @@ func writeOut(dest string, stdout io.Writer, r io.Reader) error {
 		os.Remove(tmp.Name())
 	}
 	return err
+}
+
+// copyErr labels a failed decrypting copy, except a stall, which is the
+// server's fault rather than the data's.
+func copyErr(err error) error {
+	if err == nil || errors.Is(err, errStalled) {
+		return err
+	}
+	return fmt.Errorf("decrypt: %w", err)
 }
