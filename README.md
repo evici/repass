@@ -19,14 +19,18 @@ Demo: <https://pass.jarvis.lt>
 ### Docker
 
 ```sh
-docker build -t repass .
-docker run -d -p 8080:8080 -v repass-data:/data \
-  -e REPASS_PUBLIC_URL=https://secrets.example.com repass
+docker run -d --name repass -p 8080:8080 -v repass-data:/data --stop-timeout 30 \
+  -e REPASS_PUBLIC_URL=https://secrets.example.com \
+  ghcr.io/evici/repass
 ```
+
+Each release publishes the image to GitHub Container Registry for linux/amd64 and linux/arm64, tagged `latest`, the full version (e.g. `0.1.4`), and the minor version (e.g. `0.1`). Use a version tag such as `ghcr.io/evici/repass:0.1` to choose when to upgrade.
+
+To build the image from source instead, run `docker build -t repass .` and use `repass` as the image name.
 
 The image is distroless, runs as `nonroot` (uid 65532), and keeps all state in the `/data` volume. If you bind-mount a host directory instead of a named volume, make it writable by uid 65532.
 
-On SIGTERM the server stops accepting connections and gives in-flight requests up to 25 seconds to finish. `docker stop` waits only 10 seconds by default, so run the container with `--stop-timeout 30` to let large uploads finish.
+On SIGTERM the server stops accepting connections and gives in-flight requests up to 25 seconds to finish. `docker stop` waits only 10 seconds by default, which is why the command above sets `--stop-timeout 30`: it lets large uploads finish.
 
 ### Binaries
 
