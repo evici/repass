@@ -619,12 +619,16 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 	}
 	// From here on, expired holds what has changed, and is returned even with an error.
 	var expired []Expired
+	// A file that can't be removed doesn't stop the sweep: its error is
+	// collected and returned at the end, after everything else has run.
+	var fileErrs []error
+	fail := func(err error) ([]Expired, error) { return expired, errors.Join(append(fileErrs, err)...) }
 	for _, d := range secrets {
 		// The state guard skips a secret burned since the select.
 		res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'expired', meta = NULL, upload_hash = NULL, notify_email = ''
 			WHERE id = ? AND state IN ('pending', 'available')`, d.ID)
 		if err != nil {
-			return expired, err
+			return fail(err)
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			continue
@@ -633,48 +637,48 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 			expired = append(expired, d.Expired)
 		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, d.ID); err != nil {
-			return expired, err
+			return fail(err)
 		}
 		if err := s.removeFiles(d.ID); err != nil {
-			return expired, err
+			fileErrs = append(fileErrs, err)
 		}
 	}
 
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM downloads WHERE expires_at <= ?`, ms(now)); err != nil {
-		return expired, err
+		return fail(err)
 	}
 	rows, err = s.db.QueryContext(ctx, `SELECT id FROM secrets WHERE state = 'opened' AND has_file
 		AND NOT EXISTS (SELECT 1 FROM downloads WHERE secret_id = secrets.id)`)
 	if err != nil {
-		return expired, err
+		return fail(err)
 	}
 	spent, err := collect(rows)
 	if err != nil {
-		return expired, err
+		return fail(err)
 	}
 	for _, id := range spent {
 		if err := s.removeFiles(id); err != nil {
-			return expired, err
+			fileErrs = append(fileErrs, err)
 		}
 	}
 
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE expires_at <= ?`, ms(now.Add(-TombstoneTTL))); err != nil {
-		return expired, err
+		return fail(err)
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE requests SET state = 'expired', label = NULL, notify_email = '' WHERE state = 'open' AND expires_at <= ?`, ms(now)); err != nil {
-		return expired, err
+		return fail(err)
 	}
 	expired = append(expired, requests...)
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM requests WHERE expires_at <= ?`, ms(now.Add(-TombstoneTTL))); err != nil {
-		return expired, err
+		return fail(err)
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, ms(now)); err != nil {
-		return expired, err
+		return fail(err)
 	}
 	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		return expired, err
+		return fail(err)
 	}
-	return expired, nil
+	return expired, errors.Join(fileErrs...)
 }
 
 func collect(rows *sql.Rows) ([]string, error) {

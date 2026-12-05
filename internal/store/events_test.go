@@ -190,3 +190,32 @@ func TestSweepReportsExpiriesBeforeAFailure(t *testing.T) {
 		t.Fatalf("second sweep re-reported %+v", again)
 	}
 }
+
+// A file that can't be removed doesn't stop the sweep: other files are still
+// deleted and later steps still run; the error is returned at the end.
+func TestSweepContinuesPastAFileError(t *testing.T) {
+	s, dir := openStore(t)
+	stuck := create(t, s, NewSecret{Meta: []byte("m")})
+	if err := os.MkdirAll(filepath.Join(dir, "files", stuck.ID+".part", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 1, ExpiresAt: t0.Add(time.Hour)})
+	upload(t, s, other, "x")
+	req := newReq(t, s, t0.Add(time.Hour))
+
+	got, err := s.Sweep(ctx, t0.Add(time.Hour))
+	if err == nil {
+		t.Fatal("sweep succeeded; want the file removal error")
+	}
+	if strings.Contains(err.Error(), stuck.ID) {
+		t.Fatalf("error shows the raw id: %v", err)
+	}
+	for _, id := range []string{stuck.ID, other.ID, req.ID} {
+		if _, n := find(got, id); n != 1 {
+			t.Fatalf("got %+v, want %s once", got, id)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "files", other.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("other secret's file not removed: %v", err)
+	}
+}
