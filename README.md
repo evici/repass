@@ -14,6 +14,20 @@ Demo: <https://pass.jarvis.lt>
 - Optional OIDC login and API tokens, email notifications, a signed webhook, a JSON audit log, Prometheus metrics, rate limits, built-in TLS.
 - A single binary with no external services: SQLite and local disk.
 
+## Why repass
+
+How repass compares with similar self-hosted tools, based on each project's own documentation as of December 2026. Corrections are welcome.
+
+| | repass | Yopass | PrivateBin | OneTimeSecret |
+|---|---|---|---|---|
+| Encrypted before it leaves the browser | Yes | Yes | Yes | No, the server encrypts |
+| Files | Up to 100 MB (configurable) | Up to 1 MB; larger with a paid license | Off by default; 10 MB per paste by default | No, text only |
+| Secret requests (someone sends you a secret encrypted to your key) | Yes | Paid license | No | No |
+| Key can travel apart from the link | Yes | Yes | No (optional password) | No (optional passphrase) |
+| What you run | One Go binary; SQLite and local disk | Go server plus Memcached or Redis | PHP app on a web server | Ruby app plus Redis |
+| OIDC login | Yes | Paid license | No | Yes |
+| Audit log | Yes (JSON lines) | Paid license | No | Not documented |
+
 ## Running
 
 ### Docker
