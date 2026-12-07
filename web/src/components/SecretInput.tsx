@@ -1,6 +1,6 @@
-import type { ComponentProps } from 'react'
-import { Input } from '@/components/ui/input'
-import { cn } from '@/lib/utils'
+import type { ComponentProps } from 'react';
+import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
 
 /**
  * A masked input that is not type="password", so password managers don't offer
@@ -8,18 +8,18 @@ import { cn } from '@/lib/utils'
  * full decryption material).
  */
 export function SecretInput(props: Omit<ComponentProps<typeof Input>, 'type'>) {
-  return (
-    <Input
-      {...props}
-      type="text"
-      autoComplete="off"
-      autoCapitalize="off"
-      spellCheck={false}
-      data-1p-ignore=""
-      data-lpignore="true"
-      data-bwignore=""
-      data-form-type="other"
-      className={cn('[-webkit-text-security:disc]', props.className)}
-    />
-  )
+    return (
+        <Input
+            {...props}
+            type="text"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-1p-ignore=""
+            data-lpignore="true"
+            data-bwignore=""
+            data-form-type="other"
+            className={cn('[-webkit-text-security:disc]', props.className)}
+        />
+    );
 }
