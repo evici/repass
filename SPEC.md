@@ -179,20 +179,20 @@ Each requirement lists its scenarios. The acceptance oracle for each is an autom
 **R11 Auth.**
 - R11.1 Without `--require-auth`, creating needs no login.
 - R11.2 With `--require-auth`, an anonymous create returns `401`, a create with a valid session or API token succeeds, and opening still needs no auth.
-- R11.3 OIDC login rejects emails outside `--oidc-allowed-domains` (when set; exact domain match, case-insensitive) and unverified emails. The claim used is configurable (`--oidc-email-claim`, for Entra ID); `email_verified` is required only for the default `email` claim.
-- R11.4 Cross-origin state-changing requests under `/api/` and `/auth/` return `403 cross_origin`: `Sec-Fetch-Site: cross-site`/`same-site`, or an `Origin` that is neither the request's own host nor `--public-url` (Go's `http.CrossOriginProtection`). Requests without either header (the CLI) pass. Session cookies are `HttpOnly; Secure; SameSite=Lax` with a 12h lifetime; `Secure` is dropped only when `--public-url` is `http://` (local development).
-- R11.5 API tokens are given as `--api-token name:secret,…`, compared in constant time, and the token name is recorded as the actor.
+- R11.3 OIDC login rejects emails outside `--oidc-allowed-domains` (when set; exact domain match, ASCII case-insensitive, so look-alikes such as the Kelvin sign don't match `k`) and unverified emails. The claim used is configurable (`--oidc-email-claim`, for Entra ID); `email_verified` is required only for the default `email` claim.
+- R11.4 Cross-origin state-changing requests under `/api/` and `/auth/` return `403 cross_origin`: `Sec-Fetch-Site: cross-site`/`same-site`, or an `Origin` that is neither the request's own host nor `--public-url` (Go's `http.CrossOriginProtection`). Requests without either header (the CLI) pass. Session cookies are `HttpOnly; Secure; SameSite=Lax` with a 12h lifetime; `Secure` is dropped only when `--public-url` is `http://` (local development). Secure session and login cookies carry the `__Host-` prefix, so a sibling subdomain can't plant them.
+- R11.5 API tokens are given as `--api-token name:secret,…`, compared in constant time, and the token name is recorded as the actor. Each secret is unique and at least 32 characters; wrong tokens aren't rate-limited, so they must be unguessable.
 
 **R12 Notifications.**
 - R12.1 A logged-in creator who opted in receives an email when the secret is opened (the first open only) or the request is answered. The email contains the id_hash and time only.
 - R12.2 Anonymous creators cannot opt in: the API ignores `notify` without a session.
-- R12.3 When `--webhook-url` is set, every event is POSTed with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Failed deliveries are retried 3 times with backoff. The queue is in memory and is lost on restart, which is documented.
+- R12.3 When `--webhook-url` is set, every event (subject to the R14.2 `auth.denied` cap) is POSTed with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Failed deliveries are retried 3 times with backoff. The queue is in memory and is lost on restart, which is documented.
 
-**R13 Audit log.** Every create, open, burn, expire, request event, login, logout, and auth denial emits one JSON line to stdout or to `--audit-log`, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at`, plus `reason` for burns (`creator`, `attempts`) and auth denials. No raw ids, tokens, or ciphertext appear.
+**R13 Audit log.** Every create, open, burn, expire, request event, login, logout, and auth denial (subject to the R14.2 cap) emits one JSON line to stdout or to `--audit-log`, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at`, plus `reason` for burns (`creator`, `attempts`) and auth denials. No raw ids, tokens, or ciphertext appear.
 
 **R14 Operations.**
 - R14.1 Per-IP rate limits apply to create and to open (`429`). The client IP comes from `X-Forwarded-For` only when the peer is in `--trusted-proxies`.
-- R14.2 Security headers are set: CSP `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; …`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `frame-ancestors 'none'`.
+- R14.2 Security headers are set: CSP `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; …`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `frame-ancestors 'none'`, `Strict-Transport-Security: max-age=31536000`, `Cross-Origin-Resource-Policy: same-origin`, and a `Permissions-Policy` that denies camera, microphone, geolocation, payment, and USB. The SPA shell is `Cache-Control: no-store`; hashed files under `/assets/` are cached as immutable. `auth.denied` events reach the audit log and webhook at most in a burst of 10 per client IP, then 10 a minute; metrics count every one.
 - R14.3 TLS works either from `--tls-cert`/`--tls-key` or from ACME autocert (`--acme-domain`, `--acme-email`), with its cache in the data dir.
 - R14.4 Every flag has an env var: `REPASS_` followed by the flag name in upper case with `-` replaced by `_`.
 - R14.5 `/metrics` exposes counters for secrets created, opened, burned, and expired, plus request latency.

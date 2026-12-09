@@ -67,7 +67,7 @@ make e2e       # Playwright, against the built server
 
 ## Configuration
 
-Every flag can also be set with an environment variable: `REPASS_` plus the flag name in upper case, with `-` replaced by `_` (for example `--rate-limit-create` is `REPASS_RATE_LIMIT_CREATE`). A flag on the command line wins over the environment.
+Every flag can also be set with an environment variable: `REPASS_` plus the flag name in upper case, with `-` replaced by `_` (for example `--rate-limit-create` is `REPASS_RATE_LIMIT_CREATE`). A flag on the command line wins over the environment. Pass secrets (`--api-token`, `--oidc-client-secret`, `--webhook-secret`, `--smtp-password`) through the environment: command-line flags are visible to other users in `ps`.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -83,11 +83,11 @@ Every flag can also be set with an environment variable: `REPASS_` plus the flag
 | `--oidc-issuer` | | OIDC issuer URL. Enables login. |
 | `--oidc-client-id` | | OIDC client ID. |
 | `--oidc-client-secret` | | OIDC client secret. |
-| `--oidc-allowed-domains` | any | Comma-separated email domains allowed to log in. |
+| `--oidc-allowed-domains` | any | Comma-separated email domains allowed to log in. With `--require-auth` and none set, any account at the identity provider can create secrets; the server warns at startup. |
 | `--oidc-email-claim` | `email` | ID token claim holding the email. `email_verified` is checked only for `email`; for another claim (e.g. `preferred_username` on Entra ID), use one users can't edit. |
-| `--api-token` | | Comma-separated API tokens as `name:secret`. The name is recorded as the actor. |
+| `--api-token` | | Comma-separated API tokens as `name:secret`. The name is recorded as the actor. Each secret must be unique and at least 32 characters (e.g. `openssl rand -hex 32`). |
 | `--audit-log` | stdout | File to append the JSON audit log to. |
-| `--webhook-url` | | URL to POST every event to. Needs `--webhook-secret`. |
+| `--webhook-url` | | URL to POST every event to (auth denials capped per client IP). Needs `--webhook-secret`. |
 | `--webhook-secret` | | HMAC-SHA256 key for the `Repass-Signature` header. |
 | `--smtp-host` | | SMTP relay. Enables the "notify me" option for logged-in users. |
 | `--smtp-port` | `587` | SMTP port. STARTTLS is used when the relay offers it. |
@@ -100,7 +100,7 @@ Every flag can also be set with an environment variable: `REPASS_` plus the flag
 | `--tls-cert`, `--tls-key` | | PEM certificate and key. Serves HTTPS (TLS 1.2+). |
 | `--acme-domain` | | Comma-separated domains to get Let's Encrypt certificates for. Cached in `<data-dir>/acme`. |
 | `--acme-email` | | Contact email for the ACME account. |
-| `--metrics-address` | off | Address to serve `/metrics` on, e.g. `127.0.0.1:9090`. |
+| `--metrics-address` | off | Address to serve `/metrics` on, e.g. `127.0.0.1:9090`. It has no auth, so bind it to loopback or a private network. |
 
 `GET /healthz` returns 200 when the server is up.
 
@@ -108,7 +108,7 @@ Every flag can also be set with an environment variable: `REPASS_` plus the flag
 
 Pick one:
 
-- **Behind a reverse proxy** (nginx, Caddy, Traefik). Terminate TLS at the proxy, set `--public-url` to the external URL, and set `--trusted-proxies` to the proxy's address so rate limits and the audit log see the real client IP. Without it, every client shares the proxy's rate-limit bucket. The proxy must accept request bodies of at least 5 MB (file uploads are sent in parts of about 4 MB); nginx's default `client_max_body_size` of 1 MB is too small:
+- **Behind a reverse proxy** (nginx, Caddy, Traefik). Terminate TLS at the proxy, set `--public-url` to the external URL, and set `--trusted-proxies` to the proxy's address so rate limits and the audit log see the real client IP. Without it, every client shares the proxy's rate-limit bucket and its cap on logged auth denials. The proxy must accept request bodies of at least 5 MB (file uploads are sent in parts of about 4 MB); nginx's default `client_max_body_size` of 1 MB is too small:
 
   ```nginx
   location / {
@@ -126,7 +126,7 @@ Pick one:
 
 - **Email:** logged-in creators can opt in to an email when their secret is first opened or their request is answered. The email holds only the secret's id hash and the time.
 - **Webhook:** every event is POSTed as JSON to `--webhook-url` with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Failed deliveries are retried 3 times with backoff.
-- **Audit log:** one JSON line per create, open, burn, expiry, request event, login, logout, and auth denial, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at` (and `reason` for burns and denials). No raw ids, tokens, or ciphertext.
+- **Audit log:** one JSON line per create, open, burn, expiry, request event, login, logout, and auth denial, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at` (and `reason` for burns and denials). No raw ids, tokens, or ciphertext. Auth denials are capped per client IP (a burst of 10, then 10 a minute); metrics still count them all. The webhook gets the same events.
 - **Metrics:** `repass_events_total{event=…}` and the `repass_http_request_duration_seconds` histogram.
 
 The webhook and email queues live in memory: deliveries still pending when the server stops are lost.

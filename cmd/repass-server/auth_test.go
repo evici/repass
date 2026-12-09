@@ -44,7 +44,7 @@ func (s *stack) advance(d time.Duration) {
 	s.mu.Unlock()
 }
 
-const ciToken = "ci-secret-0123456789"
+const ciToken = "ci-secret-0123456789abcdefghijklmnop"
 
 // newStack starts the server with OIDC and a "ci" API token, plus extra flags.
 // $SELF in a flag stands for the server's own URL.
@@ -60,7 +60,7 @@ func newStack(t *testing.T, flags ...string) *stack {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	args := []string{"--public-url", srv.URL, "--oidc-issuer", idpSrv.URL, "--oidc-client-id", "repass",
-		"--oidc-client-secret", "shh", "--api-token", "ci:" + ciToken + ",deploy:deploy-secret-0123456"}
+		"--oidc-client-secret", "shh", "--api-token", "ci:" + ciToken + ",deploy:deploy-secret-0123456789abcdefghijk"}
 	for _, f := range flags {
 		args = append(args, strings.ReplaceAll(f, "$SELF", srv.URL))
 	}
@@ -73,7 +73,7 @@ func newStack(t *testing.T, flags ...string) *stack {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	s.st, s.emit = st, events.Audit(&s.audit)
+	s.st, s.emit = st, newEmitter(s.clock, events.Audit(&s.audit), nil)
 	startMailer(t.Context(), &cfg)
 	if h, err = newHandler(cfg, st, fstest.MapFS{"index.html": {Data: []byte("spa")}}, s.clock, s.emit); err != nil {
 		t.Fatal(err)
@@ -103,9 +103,11 @@ func (s *stack) do(t *testing.T, method, path string, body any, hdr ...string) (
 	return resp, out
 }
 
+// cookie returns the response's cookie name, with or without the __Host- prefix
+// that an https public URL adds.
 func cookie(resp *http.Response, name string) *http.Cookie {
 	for _, c := range resp.Cookies() {
-		if c.Name == name {
+		if c.Name == name || c.Name == "__Host-"+name {
 			return c
 		}
 	}
@@ -178,12 +180,20 @@ func TestLoginCreatesTwelveHourSession(t *testing.T) {
 	if c == nil || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.MaxAge != 12*3600 {
 		t.Fatalf("session cookie = %+v", c) // R11.4
 	}
-	if lc := cookie(resp, "repass_login"); lc == nil || lc.MaxAge >= 0 {
+	// __Host- cookies can't be set by a sibling subdomain, so nobody can plant
+	// their own session or login attempt in the victim's browser.
+	if c.Name != "__Host-repass_session" || c.Domain != "" {
+		t.Fatalf("session cookie name %q, domain %q", c.Name, c.Domain)
+	}
+	if lc := cookie(resp, "repass_login"); lc == nil || lc.Name != "__Host-repass_login" || lc.MaxAge >= 0 {
 		t.Fatalf("login cookie not cleared: %+v", lc)
 	}
 	sess := c.Name + "=" + c.Value
 	if u := s.user(t, "Cookie", sess); u != "user@example.com" {
 		t.Fatalf("user = %v", u)
+	}
+	if u := s.user(t, "Cookie", "repass_session="+c.Value); u != nil { // an unprefixed cookie could be planted
+		t.Fatalf("user from unprefixed cookie = %v", u)
 	}
 	s.advance(12*time.Hour - time.Second)
 	if u := s.user(t, "Cookie", sess); u != "user@example.com" {
@@ -202,8 +212,8 @@ func TestLogout(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("logout = %d", resp.StatusCode)
 	}
-	if c := cookie(resp, "repass_session"); c == nil || c.MaxAge >= 0 {
-		t.Fatalf("session cookie not cleared: %+v", c)
+	if c := cookie(resp, "repass_session"); c == nil || c.Name != "repass_session" || c.MaxAge >= 0 {
+		t.Fatalf("session cookie not cleared: %+v", c) // http:// has no Secure cookies, so no __Host- prefix
 	}
 	if u := s.user(t, "Cookie", sess); u != nil { // the old cookie no longer works
 		t.Fatalf("user after logout = %v", u)
@@ -238,6 +248,8 @@ func TestLoginChecksEmail(t *testing.T) {
 		{"allowed domain", []string{"--oidc-allowed-domains", "example.com, corp.example"}, map[string]any{"email": "Ana@Corp.Example"}, http.StatusFound},
 		{"other domain", []string{"--oidc-allowed-domains", "example.com"}, map[string]any{"email": "ana@evil.example"}, http.StatusForbidden},
 		{"subdomain", []string{"--oidc-allowed-domains", "example.com"}, map[string]any{"email": "ana@x.example.com"}, http.StatusForbidden},
+		// strings.ToLower maps the Kelvin sign U+212A to "k"; the domain match must not.
+		{"Unicode look-alike", []string{"--oidc-allowed-domains", "kaist.example"}, map[string]any{"email": "ana@\u212Aaist.example"}, http.StatusForbidden},
 		{"unverified", nil, map[string]any{"email_verified": false}, http.StatusForbidden},
 		{"verified claim missing", nil, map[string]any{"email_verified": nil}, http.StatusForbidden},
 		{"no email", nil, map[string]any{"email": nil}, http.StatusForbidden},
@@ -343,7 +355,7 @@ func TestRequireAuthGatesCreateOnly(t *testing.T) {
 // R11.5
 func TestAPITokens(t *testing.T) {
 	s := newStack(t)
-	for tok, want := range map[string]any{ciToken: "ci", "deploy-secret-0123456": "deploy"} {
+	for tok, want := range map[string]any{ciToken: "ci", "deploy-secret-0123456789abcdefghijk": "deploy"} {
 		if u := s.user(t, "Authorization", "Bearer "+tok); u != want {
 			t.Fatalf("actor for %s = %v, want %v", tok, u, want)
 		}
@@ -361,13 +373,17 @@ func TestAPITokens(t *testing.T) {
 }
 
 func TestAPITokenFlag(t *testing.T) {
-	for _, bad := range []string{"ci", "ci:", ":x", "a:x,a:y", "a:x,"} {
+	long := strings.Repeat("s", 32)
+	for _, bad := range []string{"ci", "ci:", ":" + long, "a:" + long + ",a:" + long + "x", "a:" + long + ",",
+		"ci:" + long[1:],           // under 32 characters: guessable
+		"a:" + long + ",b:" + long, // one secret for two names: the actor would be random
+	} {
 		if _, err := parseConfig([]string{"--api-token", bad}, env(nil)); err == nil {
 			t.Errorf("--api-token %q: want error", bad)
 		}
 	}
-	cfg, err := parseConfig(nil, env(map[string]string{"REPASS_API_TOKEN": "ci:a:b, deploy:c"}))
-	if err != nil || len(cfg.auth.APITokens) != 2 || cfg.auth.APITokens["ci"] != "a:b" || cfg.auth.APITokens["deploy"] != "c" {
+	cfg, err := parseConfig(nil, env(map[string]string{"REPASS_API_TOKEN": "ci:a:" + long + ", deploy:" + long}))
+	if err != nil || len(cfg.auth.APITokens) != 2 || cfg.auth.APITokens["ci"] != "a:"+long || cfg.auth.APITokens["deploy"] != long {
 		t.Fatalf("tokens = %v, %v", cfg.auth.APITokens, err)
 	}
 	if _, err := parseConfig([]string{"--require-auth"}, env(nil)); err == nil {
@@ -406,5 +422,28 @@ func TestCrossOriginStateChangesAre403(t *testing.T) {
 	}
 	if resp, _ := s.do(t, "GET", "/api/config", nil, "Origin", "https://evil.example"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("cross-origin GET = %d", resp.StatusCode)
+	}
+}
+
+// --require-auth with an issuer but no allowed domains lets every account at
+// that issuer in (with Google, anyone), so the server warns at startup.
+func TestRequireAuthWithoutDomainsWarns(t *testing.T) {
+	base := []string{"--require-auth", "--public-url", "https://s.example", "--oidc-issuer", "https://idp.example", "--oidc-client-id", "repass"}
+	for _, c := range []struct {
+		flags []string
+		warn  bool
+	}{
+		{base, true},
+		{append(base, "--oidc-allowed-domains", "example.com"), false},
+		{[]string{"--public-url", "https://s.example", "--oidc-issuer", "https://idp.example", "--oidc-client-id", "repass"}, false},
+		{[]string{"--require-auth", "--api-token", "ci:" + ciToken}, false},
+	} {
+		cfg, err := parseConfig(c.flags, env(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(warnings(cfg)) > 0; got != c.warn {
+			t.Errorf("%v: warning %v, want %v", c.flags, warnings(cfg), c.warn)
+		}
 	}
 }

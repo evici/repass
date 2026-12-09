@@ -82,7 +82,7 @@ func New(cfg Config, sessions Sessions, now func() time.Time) (*Auth, error) {
 		a.claim = "email"
 	}
 	for _, d := range cfg.AllowedDomains {
-		a.domains = append(a.domains, strings.ToLower(d))
+		a.domains = append(a.domains, asciiLower(d))
 	}
 	for name, secret := range cfg.APITokens {
 		a.tokens = append(a.tokens, apiToken{name, sha256.Sum256([]byte(secret))})
@@ -181,7 +181,7 @@ func (a *Auth) identify(r *http.Request) (caller, bool) {
 		name := a.tokenName(tok)
 		return caller{actor: name}, name != ""
 	}
-	c, err := r.Cookie(sessionCookie)
+	c, err := r.Cookie(a.cookieName(sessionCookie))
 	if err != nil {
 		return caller{}, true
 	}
@@ -213,6 +213,16 @@ func (a *Auth) Routes() http.Handler {
 	return a.origin.Handler(mux)
 }
 
+// cookieName adds the __Host- prefix to Secure cookies: browsers then refuse
+// the cookie from a sibling subdomain, which could otherwise plant its own
+// session or login attempt.
+func (a *Auth) cookieName(name string) string {
+	if a.secure {
+		return "__Host-" + name
+	}
+	return name
+}
+
 // setCookie sets a cookie for maxAge, or deletes it when maxAge is 0.
 func (a *Auth) setCookie(w http.ResponseWriter, name, value string, maxAge time.Duration) {
 	age := int(maxAge / time.Second)
@@ -220,7 +230,7 @@ func (a *Auth) setCookie(w http.ResponseWriter, name, value string, maxAge time.
 		age = -1 // Max-Age=0
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: name, Value: value, Path: "/", MaxAge: age,
+		Name: a.cookieName(name), Value: value, Path: "/", MaxAge: age,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -249,7 +259,7 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c, err := r.Cookie(loginCookie)
+	c, err := r.Cookie(a.cookieName(loginCookie))
 	a.setCookie(w, loginCookie, "", 0)
 	var parts []string
 	if err == nil {
@@ -311,14 +321,26 @@ func (a *Auth) email(idt *oidc.IDToken) (string, error) {
 	if v := claims["email_verified"]; a.claim == "email" && v != true && v != "true" {
 		return "", errors.New("your email address is not verified")
 	}
-	if len(a.domains) > 0 && !slices.Contains(a.domains, strings.ToLower(email[at+1:])) {
+	if len(a.domains) > 0 && !slices.Contains(a.domains, asciiLower(email[at+1:])) {
 		return "", errors.New("your email domain is not allowed here")
 	}
 	return email, nil
 }
 
+// asciiLower lower-cases A-Z only. strings.ToLower would also map look-alikes
+// such as the Kelvin sign U+212A to "k", letting "\u212Aaist.example" pass
+// as kaist.example.
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(a.cookieName(sessionCookie)); err == nil {
 		email, _ := a.sessions.Session(r.Context(), c.Value, a.now())
 		if err := a.sessions.DeleteSession(r.Context(), c.Value); err != nil {
 			log.Printf("auth: delete session: %v", err)
