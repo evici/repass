@@ -109,7 +109,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fset.StringVar(&cfg.auth.EmailClaim, "oidc-email-claim", "email", "ID token claim holding the user's email, e.g. preferred_username for Entra ID; email_verified is checked only for \"email\", so use a claim users cannot edit")
 	fset.Var(tokens{&cfg.auth.APITokens}, "api-token", "comma-separated API tokens as name:secret")
 	fset.StringVar(&cfg.auditLog, "audit-log", "", "file to append the JSON audit log to (default stdout)")
-	fset.StringVar(&cfg.webhookURL, "webhook-url", "", "URL to POST every event to, signed with --webhook-secret")
+	fset.StringVar(&cfg.webhookURL, "webhook-url", "", "URL to POST every event to (auth.denied capped per client IP), signed with --webhook-secret")
 	fset.StringVar(&cfg.webhookSecret, "webhook-secret", "", "HMAC-SHA256 key for the Repass-Signature header")
 	fset.StringVar(&cfg.mail.Host, "smtp-host", "", "SMTP relay for notification emails; enables the notify option for logged-in users")
 	fset.IntVar(&cfg.mail.Port, "smtp-port", 587, "SMTP relay port; STARTTLS is used when the relay offers it")
@@ -223,6 +223,19 @@ func (v prefixes) Set(s string) error {
 	return nil
 }
 
+// warnings lists settings that are valid but probably not what the operator meant.
+func warnings(cfg config) []string {
+	var w []string
+	if cfg.api.RequireAuth && cfg.auth.Issuer != "" && len(cfg.auth.AllowedDomains) == 0 {
+		w = append(w, "require-auth without oidc-allowed-domains lets every account at the identity provider create secrets")
+	}
+	return w
+}
+
+// minTokenLen is the shortest API token secret accepted: wrong tokens aren't
+// rate-limited, so a secret must be too long to guess.
+const minTokenLen = 32
+
 // tokens is a flag.Value for API tokens given as name:secret,… It never prints the secrets.
 type tokens struct{ m *map[string]string }
 
@@ -230,6 +243,7 @@ func (tokens) String() string { return "" }
 
 func (v tokens) Set(s string) error {
 	m := map[string]string{}
+	secrets := map[string]bool{}
 	for _, item := range strings.Split(s, ",") {
 		name, secret, _ := strings.Cut(strings.TrimSpace(item), ":")
 		if name == "" || secret == "" {
@@ -238,10 +252,27 @@ func (v tokens) Set(s string) error {
 		if _, dup := m[name]; dup {
 			return fmt.Errorf("token name %q given twice", name)
 		}
-		m[name] = secret
+		if len(secret) < minTokenLen {
+			return fmt.Errorf("token %q: the secret must be at least %d characters, e.g. from openssl rand -hex 32", name, minTokenLen)
+		}
+		if secrets[secret] {
+			return fmt.Errorf("token %q: another token has the same secret", name)
+		}
+		m[name], secrets[secret] = secret, true
 	}
 	*v.m = m
 	return nil
+}
+
+// deniedPerMinute caps the auth.denied events logged per client IP: a burst
+// of this many, then this many a minute.
+const deniedPerMinute = 10
+
+// newEmitter returns the event sink. logged (the audit log and webhook) gets
+// at most deniedPerMinute auth.denied events per client IP, so anonymous
+// callers can't flood it; counted (metrics) gets every event.
+func newEmitter(now func() time.Time, logged, counted func(events.Event)) func(events.Event) {
+	return events.Fanout(server.LimitEvents(logged, events.AuthDenied, deniedPerMinute, now), counted)
 }
 
 // newHandler builds the root handler: the SPA, the API behind auth, and the
@@ -390,6 +421,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	for _, w := range warnings(cfg) {
+		log.Print("warning: ", w)
+	}
 	assets, err := fs.Sub(web.Dist, "dist")
 	if err != nil {
 		log.Fatal(err)
@@ -404,18 +438,20 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	emit := events.Audit(audit)
+	logged := events.Audit(audit)
+	var counted func(events.Event)
 	if cfg.metricsAddr != "" {
 		m := server.NewMetrics()
 		cfg.server.Metrics = m
-		emit = events.Fanout(emit, m.Emit)
+		counted = m.Emit
 		go serveMetrics(cfg.metricsAddr, m)
 	}
 	if cfg.webhookURL != "" {
 		wh := notify.NewWebhook(cfg.webhookURL, cfg.webhookSecret)
 		go wh.Run(bg)
-		emit = events.Fanout(emit, wh.Emit)
+		logged = events.Fanout(logged, wh.Emit)
 	}
+	emit := newEmitter(time.Now, logged, counted)
 	startMailer(bg, &cfg)
 	handler, err := newHandler(cfg, st, assets, time.Now, emit)
 	if err != nil {

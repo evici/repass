@@ -3,6 +3,8 @@ package server
 import (
 	"sync"
 	"time"
+
+	"repass/internal/events"
 )
 
 // limiter is a token bucket per key: perMinute requests in a burst, refilled
@@ -58,5 +60,20 @@ func (l *limiter) sweep(now time.Time) {
 		if now.Sub(b.last) >= full {
 			delete(l.buckets, k)
 		}
+	}
+}
+
+// LimitEvents passes events to emit, except that a client IP's events named
+// name beyond perMinute are dropped. It keeps anonymous callers from flooding
+// the audit log and webhook queue with auth.denied.
+func LimitEvents(emit func(events.Event), name string, perMinute int, now func() time.Time) func(events.Event) {
+	l := newLimiter(perMinute, now)
+	return func(e events.Event) {
+		if e.Event == name {
+			if ok, _ := l.allow(clientKey(e.IP)); !ok {
+				return
+			}
+		}
+		emit(e)
 	}
 }

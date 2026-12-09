@@ -9,8 +9,9 @@ import (
 )
 
 var assets = fstest.MapFS{
-	"index.html":    {Data: []byte("<html>index</html>")},
-	"assets/app.js": {Data: []byte("console.log(1)")},
+	"index.html":       {Data: []byte("<html>index</html>")},
+	"assets/app.js":    {Data: []byte("console.log(1)")},
+	"site.webmanifest": {Data: []byte(`{"name":"repass"}`)},
 }
 
 func get(t *testing.T, path string) (int, string) {
@@ -61,5 +62,14 @@ func TestAPIAndAuthRoutesGoToTheirHandlers(t *testing.T) {
 		if rec.Body.String() != want {
 			t.Fatalf("POST %s = %q", path, rec.Body.String())
 		}
+	}
+}
+
+// Go's MIME table lacks .webmanifest, so it would go out as text/plain.
+func TestWebManifestType(t *testing.T) {
+	rec := httptest.NewRecorder()
+	New(assets, http.NotFoundHandler(), http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/site.webmanifest", nil))
+	if got := rec.Header().Get("Content-Type"); got != "application/manifest+json" {
+		t.Fatalf("Content-Type = %q", got)
 	}
 }

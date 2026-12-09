@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -148,6 +149,55 @@ func TestSecurityHeaders(t *testing.T) {
 		if hdr.Get("Referrer-Policy") != "no-referrer" || hdr.Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("%s: headers %v", path, hdr)
 		}
+		// Browsers ignore HSTS over plain HTTP, so it is safe on every response
+		// and covers TLS terminated at a reverse proxy.
+		for name, want := range map[string]string{
+			"Strict-Transport-Security":    "max-age=31536000",
+			"Cross-Origin-Resource-Policy": "same-origin",
+			"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+		} {
+			if got := hdr.Get(name); got != want {
+				t.Errorf("%s: %s = %q, want %q", path, name, got, want)
+			}
+		}
+	}
+}
+
+// The SPA shell is never stored, so Back can't bring a revealed secret
+// back from the cache; hashed build assets are cached for good.
+func TestCacheControl(t *testing.T) {
+	h := Wrap(New(assets, http.NotFoundHandler(), http.NotFoundHandler()), Options{})
+	for path, want := range map[string]string{
+		"/":              "no-store",
+		"/s/abc":         "no-store",
+		"/assets/app.js": "public, max-age=31536000, immutable",
+	} {
+		if got := call(h, "GET", path, "192.0.2.1:1").Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s: Cache-Control = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// Anonymous callers can't flood the audit log and webhook queue with
+// auth.denied: past the limit, a client's denials are dropped; other
+// events and other clients still go through.
+func TestLimitEvents(t *testing.T) {
+	c := newClock()
+	var got []string
+	emit := LimitEvents(func(e events.Event) { got = append(got, e.Event+" "+e.IP) }, events.AuthDenied, 2, c.now)
+	for range 3 {
+		emit(events.Event{Event: events.AuthDenied, IP: "198.51.100.1"})
+	}
+	emit(events.Event{Event: events.SecretCreated, IP: "198.51.100.1"})
+	emit(events.Event{Event: events.AuthDenied, IP: "198.51.100.2"})
+	c.add(time.Minute)
+	emit(events.Event{Event: events.AuthDenied, IP: "198.51.100.1"})
+	want := []string{
+		"auth.denied 198.51.100.1", "auth.denied 198.51.100.1",
+		"secret.created 198.51.100.1", "auth.denied 198.51.100.2", "auth.denied 198.51.100.1",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("emitted %q, want %q", got, want)
 	}
 }
 

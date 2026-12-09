@@ -183,3 +183,37 @@ func TestAuditLogHasOneLinePerEventAndNoRawValues(t *testing.T) {
 		}
 	}
 }
+
+// A client can't flood the audit log with denials: past a burst of 10 they
+// are still refused but no longer logged.
+func TestAuthDeniedLinesAreCappedPerClient(t *testing.T) {
+	s := newStack(t)
+	denials := func() int { return strings.Count(s.audit.String(), `"event":"auth.denied"`) }
+	for range 15 {
+		if resp, _ := s.do(t, "GET", "/api/config", nil, "Authorization", "Bearer wrong"); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("wrong token = %d", resp.StatusCode)
+		}
+	}
+	if n := denials(); n != 10 {
+		t.Fatalf("auth.denied lines = %d, want 10", n)
+	}
+	s.advance(time.Minute)
+	s.do(t, "GET", "/api/config", nil, "Authorization", "Bearer wrong")
+	if n := denials(); n != 11 {
+		t.Fatalf("auth.denied lines a minute later = %d, want 11", n)
+	}
+}
+
+// The cap applies to the audit log and webhook only: metrics still count
+// every denial, so an attack's volume shows.
+func TestEmitterCapsLogNotMetrics(t *testing.T) {
+	var logged, counted int
+	now := time.Unix(1_800_000_000, 0)
+	emit := newEmitter(func() time.Time { return now }, func(events.Event) { logged++ }, func(events.Event) { counted++ })
+	for range 15 {
+		emit(events.Event{Event: events.AuthDenied, IP: "198.51.100.1"})
+	}
+	if logged != 10 || counted != 15 {
+		t.Fatalf("logged %d, counted %d; want 10, 15", logged, counted)
+	}
+}
