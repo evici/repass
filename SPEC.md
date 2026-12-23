@@ -18,7 +18,7 @@ Text and file secrets, one-time or readable until expiry, preset and custom expi
 - "N views" limits, resumable uploads, files over the configured limit.
 - Admin UI, per-user webhooks, user settings, inbox stored on the server.
 - Answering secret requests from the CLI.
-- Translations other than English. All UI strings still go through i18n.
+- Translations other than English and German. All UI strings go through i18n.
 
 ## Glossary
 
@@ -203,7 +203,7 @@ Each requirement lists its scenarios. The acceptance oracle for each is an autom
 - R15.2 `repass get <url> [--key K] [--password] [-o PATH]` prints the text or writes the file.
 - R15.3 Its output is interoperable with the web UI in both directions. It is configured with `REPASS_URL` and `REPASS_TOKEN`.
 
-**R16 i18n.** Every user-visible string in the UI comes from `en.json`. A lint check fails on string literals in JSX text.
+**R16 i18n.** Every user-visible string in the UI comes from `en.json`, with a German translation in `de.json`. The UI uses the first of the browser's preferred languages it has, else English. A lint check fails on string literals in JSX text.
 
 ## Decisions
 

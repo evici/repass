@@ -7,6 +7,7 @@ import { applyTheme } from './lib/theme';
 
 applyTheme();
 
+document.documentElement.lang = i18n.language;
 document.title = i18n.t('app.name');
 
 createRoot(document.getElementById('root')!).render(

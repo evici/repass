@@ -12,6 +12,7 @@ Demo: <https://pass.jarvis.lt>
 - A status page for the creator, with a burn button.
 - Secret requests: you send someone a link, they encrypt the answer to your key.
 - Optional OIDC login and API tokens, email notifications, a signed webhook, a JSON audit log, Prometheus metrics, rate limits, built-in TLS.
+- Web UI in English and German, following the browser's language.
 - A single binary with no external services: SQLite and local disk.
 
 ## Why repass
