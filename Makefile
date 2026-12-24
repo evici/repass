@@ -25,6 +25,7 @@ lint: web
 	go vet ./...
 	staticcheck ./...
 	pnpm -C web lint
+	pnpm -C web format:check
 	pnpm -C web exec tsc -b
 
 run: build
