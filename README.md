@@ -1,4 +1,4 @@
-# repass
+<h1 align="center"><img src="web/public/favicon.svg" width="40" alt="" align="top"> repass</h1>
 
 repass is a self-hosted service for sharing secrets and files. The browser or the CLI encrypts everything (AES-256-GCM) before upload, and the key travels only in the link's `#fragment`, so the server stores ciphertext it can't decrypt.
 
