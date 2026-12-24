@@ -2,9 +2,8 @@ version: 2
 
 project_name: repass
 
-before:
-  hooks:
-    - make web
+# Run `make web` first: web/dist is embedded. The release workflow builds it
+# in a separate job, so npm code never runs next to the release token.
 
 builds:
   - id: repass-server
@@ -13,6 +12,7 @@ builds:
     env: [CGO_ENABLED=0]
     flags: [-trimpath]
     ldflags: [-s -w]
+    mod_timestamp: "{{ .CommitTimestamp }}"
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
   - id: repass
@@ -21,6 +21,7 @@ builds:
     env: [CGO_ENABLED=0]
     flags: [-trimpath]
     ldflags: [-s -w]
+    mod_timestamp: "{{ .CommitTimestamp }}"
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
 
@@ -36,3 +37,6 @@ checksum:
 
 changelog:
   use: git
+
+release:
+  prerelease: auto
