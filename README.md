@@ -158,6 +158,12 @@ Links made by the CLI open in the browser and the other way round.
 
 On Windows, password prompts need a console: Command Prompt, PowerShell, or Windows Terminal. In Git Bash's mintty, run the CLI through `winpty` (`winpty repass get …`).
 
+## Contributing
+
+Bug reports and pull requests are welcome. Small fixes can go straight to a pull request; for a new feature, a new dependency or a change to the cryptography or API, please open an issue first. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and submit changes.
+
+Found a vulnerability? Please report it privately, as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
