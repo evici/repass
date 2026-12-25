@@ -106,8 +106,16 @@ func TestTLSFromCertFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go serve(t.Context(), srv, ln)
-	t.Cleanup(func() { srv.Close() })
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		serve(t.Context(), srv, ln)
+	}()
+	// Wait for serve: it reads shutdownGrace, which a later test changes.
+	t.Cleanup(func() {
+		srv.Close()
+		<-served
+	})
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
 	resp, err := client.Get("https://" + ln.Addr().String() + "/healthz")
 	if err != nil {
