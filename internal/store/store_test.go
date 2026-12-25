@@ -22,7 +22,7 @@ var (
 	pwMeta = []byte{1, 1, 'm'}
 )
 
-func openStore(t *testing.T) (*SQLite, string) {
+func openStore(t testing.TB) (*SQLite, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
 	s, err := Open(dir)

@@ -558,6 +558,15 @@ type Expired struct {
 	ExpiresAt time.Time
 }
 
+// dueSecrets selects the secrets expired at ?1, then the unexpired uploads
+// started at or before ?2. The halves are disjoint, and each state condition
+// must match its partial index (migration 006) for SQLite to use it.
+const dueSecrets = `SELECT id, eph_pub IS NOT NULL, one_time, has_file, expires_at FROM secrets
+	WHERE state IN ('available', 'pending') AND expires_at <= ?1
+	UNION ALL
+	SELECT id, eph_pub IS NOT NULL, one_time, has_file, expires_at FROM secrets
+	WHERE state = 'pending' AND created_at <= ?2 AND expires_at > ?1`
+
 // Sweep expires due secrets, stalled uploads, and requests (returning them;
 // a request's answer is reported as the request, and an abandoned answer
 // upload not at all), deletes files no longer downloadable, drops old
@@ -589,10 +598,7 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 		return nil, err
 	}
 
-	rows, err = s.db.QueryContext(ctx, `SELECT id, eph_pub IS NOT NULL, one_time, has_file, expires_at FROM secrets WHERE
-		(state = 'available' AND expires_at <= ?) OR
-		(state = 'pending' AND (expires_at <= ? OR created_at <= ?))`,
-		ms(now), ms(now), ms(now.Add(-UploadWindow)))
+	rows, err = s.db.QueryContext(ctx, dueSecrets, ms(now), ms(now.Add(-UploadWindow)))
 	if err != nil {
 		return nil, err
 	}
