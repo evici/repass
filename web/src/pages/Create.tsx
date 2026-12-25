@@ -1,7 +1,8 @@
-import { type FormEvent, type KeyboardEvent, useEffect, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ApiError, type Config, getConfig } from '@/api';
+import { ApiError } from '@/api';
 import { LoginRequired } from '@/auth/LoginRequired';
+import { LoadError } from '@/components/LoadError';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -20,6 +21,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { FileDrop } from '@/components/FileDrop';
 import { SecretInput } from '@/components/SecretInput';
 import { Progress } from '@/components/ui/progress';
+import { AccountChangedError, loadConfig, useConfig, useNotifyChoice } from '@/config';
+import { errorKey } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
 import { type CreatedSecret, createSecret, metaFits } from '@/secrets';
 import { Created } from './Created';
@@ -28,21 +31,9 @@ const DEFAULT_EXPIRY = 86400;
 const UNITS = [60, 3600, 86400] as const;
 type Unit = (typeof UNITS)[number];
 
-/** Error message key for a failed create. */
-function errorKey(err: unknown) {
-    if (
-        err instanceof ApiError &&
-        ['too_large', 'invalid_expiry', 'network', 'auth_required'].includes(err.code)
-    ) {
-        return `errors.${err.code as 'too_large' | 'invalid_expiry' | 'network' | 'auth_required'}` as const;
-    }
-    return 'errors.generic' as const;
-}
-
 export function Create() {
     const { t, i18n } = useTranslation();
-    const [config, setConfig] = useState<Config | null>(null);
-    const [loadFailed, setLoadFailed] = useState(false);
+    const { config, error: configError } = useConfig();
     const [text, setText] = useState('');
     const [file, setFile] = useState<File>();
     const [progress, setProgress] = useState<number | null>(null); // upload fraction while a file is sent
@@ -52,7 +43,7 @@ export function Create() {
     const [oneTime, setOneTime] = useState(true);
     const [password, setPassword] = useState('');
     const [split, setSplit] = useState(false);
-    const [notify, setNotify] = useState(false);
+    const { offered, notify, setNotify, withNotify } = useNotifyChoice(config?.auth);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [created, setCreated] = useState<{
@@ -61,10 +52,6 @@ export function Create() {
         oneTime: boolean;
         expiresAt: number;
     } | null>(null);
-
-    useEffect(() => {
-        getConfig().then(setConfig, () => setLoadFailed(true));
-    }, []);
 
     if (created) {
         return (
@@ -79,15 +66,14 @@ export function Create() {
             />
         );
     }
-    if (loadFailed) {
-        return (
-            <Alert variant="destructive">
-                <AlertDescription>{t('errors.network')}</AlertDescription>
-            </Alert>
-        );
+    if (!config) {
+        if (configError)
+            return <LoadError message={t(errorKey(configError))} onRefresh={loadConfig} />;
+        return <p className="text-center text-muted-foreground">{t('common.loading')}</p>;
     }
-    if (!config) return <p className="text-center text-muted-foreground">{t('common.loading')}</p>;
-    if (config.auth.required && !config.auth.user) return <LoginRequired auth={config.auth} />;
+    // Signing out in another tab must not discard what was already entered here.
+    if (config.auth.required && !config.auth.user && text === '' && !file)
+        return <LoginRequired auth={config.auth} />;
 
     const fmt = (secs: number) =>
         secs % 86400 === 0
@@ -125,18 +111,26 @@ export function Create() {
         }
         setBusy(true);
         try {
-            const secret = await createSecret({
-                text,
-                file,
-                password,
-                expiresIn,
-                oneTime,
-                notify: notify && config.auth.notify,
-                onProgress: setProgress,
-            });
+            const secret = await withNotify((notify) =>
+                createSecret({
+                    text,
+                    file,
+                    password,
+                    expiresIn,
+                    oneTime,
+                    notify,
+                    onProgress: setProgress,
+                }),
+            );
             setCreated({ secret, split, oneTime, expiresAt: Date.now() + expiresIn * 1000 });
         } catch (err) {
-            if (file && err instanceof ApiError && err.code === 'too_large') {
+            const code = err instanceof ApiError ? err.code : '';
+            if (code === 'auth_required') loadConfig(); // the login has ended
+            if (err instanceof AccountChangedError) {
+                setError(t('errors.account_changed'));
+            } else if (file && code === 'not_found') {
+                setError(t('create.uploadExpired'));
+            } else if (file && code === 'too_large') {
                 setError(
                     t('create.fileTooLarge', {
                         max: formatBytes(config.max_file_bytes, i18n.language),
@@ -265,7 +259,7 @@ export function Create() {
                             <p className="text-sm text-muted-foreground">{t('create.splitHint')}</p>
                         </div>
 
-                        {config.auth.notify && (
+                        {offered && (
                             <div className="flex items-center gap-3">
                                 <Switch id="notify" checked={notify} onCheckedChange={setNotify} />
                                 <Label htmlFor="notify">{t('create.notify')}</Label>

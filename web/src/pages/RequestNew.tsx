@@ -1,8 +1,9 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ApiError, type Config, getConfig } from '@/api';
+import { ApiError } from '@/api';
 import { LoginRequired } from '@/auth/LoginRequired';
 import { CopyField } from '@/components/CopyField';
+import { LoadError } from '@/components/LoadError';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +18,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MenuSelect } from '@/components/MenuSelect';
 import { Switch } from '@/components/ui/switch';
+import { AccountChangedError, loadConfig, useConfig, useNotifyChoice } from '@/config';
+import { errorKey } from '@/lib/errors';
 import { type CreatedRequest, createRequest, inboxURL, respondURL } from '@/requests';
 
 const DEFAULT_EXPIRY = 86400;
@@ -25,18 +28,13 @@ const MAX_LABEL = 200; // characters; a label names what is asked for
 /** Creates a secret request and shows its two links. */
 export function RequestNew() {
     const { t } = useTranslation();
-    const [config, setConfig] = useState<Config | null>(null);
-    const [loadFailed, setLoadFailed] = useState(false);
+    const { config, error: configError } = useConfig();
     const [label, setLabel] = useState('');
     const [expiry, setExpiry] = useState(String(DEFAULT_EXPIRY));
-    const [notify, setNotify] = useState(false);
+    const { offered, notify, setNotify, withNotify } = useNotifyChoice(config?.auth);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [created, setCreated] = useState<CreatedRequest | null>(null);
-
-    useEffect(() => {
-        getConfig().then(setConfig, () => setLoadFailed(true));
-    }, []);
 
     if (created) {
         return (
@@ -67,15 +65,14 @@ export function RequestNew() {
             </Card>
         );
     }
-    if (loadFailed) {
-        return (
-            <Alert variant="destructive">
-                <AlertDescription>{t('errors.network')}</AlertDescription>
-            </Alert>
-        );
+    if (!config) {
+        if (configError)
+            return <LoadError message={t(errorKey(configError))} onRefresh={loadConfig} />;
+        return <p className="text-center text-muted-foreground">{t('common.loading')}</p>;
     }
-    if (!config) return <p className="text-center text-muted-foreground">{t('common.loading')}</p>;
-    if (config.auth.required && !config.auth.user) return <LoginRequired auth={config.auth} />;
+    // Signing out in another tab must not discard what was already entered here.
+    if (config.auth.required && !config.auth.user && label === '')
+        return <LoginRequired auth={config.auth} />;
 
     const submit = async (e: FormEvent) => {
         e.preventDefault();
@@ -84,17 +81,19 @@ export function RequestNew() {
         setBusy(true);
         try {
             setCreated(
-                await createRequest({
-                    label: label.trim(),
-                    expiresIn: Number(expiry),
-                    notify: notify && config.auth.notify,
-                }),
+                await withNotify((notify) =>
+                    createRequest({
+                        label: label.trim(),
+                        expiresIn: Number(expiry),
+                        notify,
+                    }),
+                ),
             );
         } catch (err) {
-            const known =
-                err instanceof ApiError && (err.code === 'network' || err.code === 'auth_required');
+            // The login has ended; the header should say so.
+            if (err instanceof ApiError && err.code === 'auth_required') loadConfig();
             setError(
-                t(known ? `errors.${err.code as 'network' | 'auth_required'}` : 'errors.generic'),
+                t(err instanceof AccountChangedError ? 'errors.account_changed' : errorKey(err)),
             );
         } finally {
             setBusy(false);
@@ -142,7 +141,7 @@ export function RequestNew() {
                                     }))}
                             />
                         </div>
-                        {config.auth.notify && (
+                        {offered && (
                             <div className="flex items-center gap-3">
                                 <Switch id="notify" checked={notify} onCheckedChange={setNotify} />
                                 <Label htmlFor="notify">{t('requestNew.notify')}</Label>

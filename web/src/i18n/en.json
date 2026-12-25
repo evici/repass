@@ -44,7 +44,8 @@
         "noteTooLong": "The note or file name is too long.",
         "fileTooLarge": "This file is larger than the {{max}} limit.",
         "uploadProgress": "Upload progress",
-        "uploading": "Encrypting and uploading… {{percent}}%"
+        "uploading": "Encrypting and uploading… {{percent}}%",
+        "uploadExpired": "The upload expired before it finished. Try again."
     },
     "created": {
         "title": "Your secret link is ready",
@@ -66,7 +67,7 @@
         "reveal": "Reveal secret",
         "working": "Decrypting…",
         "revealedTitle": "Secret",
-        "revealedOneTime": "This secret has been deleted from the server. Copy it now; it won't be shown again.",
+        "revealedOneTime": "This link can't be opened again. Copy the secret now; it won't be shown again.",
         "goneTitle": "Secret not available",
         "gone": "This secret doesn't exist, was already viewed, or has expired.",
         "badLink": "This link is incomplete or damaged. Ask the sender for a new one.",
@@ -75,7 +76,7 @@
         "linkKeyWrong": "This link's key doesn't match the secret. Ask the sender for a new link.",
         "undecryptable": "The secret was opened but couldn't be decrypted, so it may now be deleted. Ask the sender to share it again.",
         "fileTitle": "File",
-        "fileOneTime": "This link no longer works. Save the file now: it can be downloaded once, within 15 minutes.",
+        "fileOneTime": "This link can't be opened again. Save the file from this page within 15 minutes of opening it. After that download, you can save it again from this page, without reloading it.",
         "fileReusable": "Save the file within 15 minutes, or open the link again later.",
         "fileName": "Name",
         "fileSize": "Size",
@@ -85,15 +86,18 @@
         "save": "Save file",
         "downloadProgress": "Download progress",
         "downloading": "Downloading and decrypting… {{percent}}%",
-        "fileGone": "The file is no longer available. It can be downloaded once, within 15 minutes of opening the secret.",
+        "fileGone": "The file can no longer be downloaded. That is only possible within 15 minutes of opening it, and only once for a one-time file.",
         "fileDamaged": "The file failed its integrity check, so nothing was saved. It may have been damaged or tampered with. Ask the sender to share it again."
     },
     "errors": {
         "wrong_password": "Wrong password. The secret is deleted after 10 wrong attempts.",
         "wrong_key": "Wrong key. Check that you pasted the right one.",
         "too_large": "This secret is too long.",
+        "account_changed": "Your account has changed, so you won't be emailed. Check the form, then try again.",
         "invalid_expiry": "That expiry isn't allowed.",
         "network": "Couldn't reach the server. Try again.",
+        "rate_limited": "Too many requests. Wait a minute, then try again.",
+        "invalid_response": "The server sent an unexpected response. Try again later.",
         "generic": "Something went wrong. Try again.",
         "auth_required": "Your login has ended. Log in again, then retry."
     },
@@ -198,14 +202,14 @@
         "open": "Open answer",
         "openHint": "The answer can be opened once. Be ready to copy or save it.",
         "answerTitle": "Answer",
-        "answerConsumed": "The answer has been deleted from the server. Copy it now; it won't be shown again.",
+        "answerConsumed": "The answer can't be opened again. Copy it now; it's only shown on this page, until you reload or leave it.",
         "undecryptable": "The answer was opened but couldn't be decrypted, so it may now be deleted. Ask the sender to answer a new request.",
         "badAnswer": "This answer can't be decrypted, so it wasn't opened. Burn this request and send a new one.",
         "burn": "Burn request",
         "burnConfirm": "Burn this request now? Its links stop working, any answer is deleted, and this can't be undone.",
         "invalidTitle": "Inbox not available",
         "invalid": "This inbox link isn't valid, or the request was removed a day after it expired.",
-        "fileConsumed": "The answer has been deleted from the server. Save the file now: it can be downloaded once, within 15 minutes."
+        "fileConsumed": "The answer can't be opened again. Save the file from this page within 15 minutes of opening it. After that download, you can save it again from this page, without reloading it."
     },
     "auth": {
         "login": "Log in",

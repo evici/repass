@@ -18,6 +18,17 @@ const RETRY_DELAY_MS = 1000; // doubled after each retry
 
 export type Progress = (done: number, total: number) => void;
 
+/** Passes progress on only when the whole percentage of total changes; reaching total always does. */
+export function wholePercents(total: number, onProgress: (done: number) => void) {
+    let last = -1;
+    return (done: number) => {
+        const percent = total > 0 ? Math.floor((done / total) * 100) : 100;
+        if (percent === last) return;
+        last = percent;
+        onProgress(done);
+    };
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Calls send, retrying network errors and 5xx. landed(err) tells whether a retry's error means an earlier attempt succeeded. */

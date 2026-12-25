@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { EnvelopeError, type Key, parseKey } from '@/crypto/envelope';
+import { errorKey } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
 import {
     downloadSecretFile,
@@ -103,18 +104,15 @@ export function Reveal({ id }: { id: string }) {
             setRevealed(result);
         } catch (err) {
             if (err instanceof ApiError && err.code === 'not_found') return setGone('gone');
-            if (err instanceof UndecryptableError) return setGone('undecryptable');
+            // An unusable response to an open may still have consumed the secret.
+            if (
+                err instanceof UndecryptableError ||
+                (err instanceof ApiError && err.code === 'invalid_response')
+            )
+                return setGone('undecryptable');
             if (err instanceof ApiError && err.code === 'wrong_key' && !split)
                 return setError(t('reveal.linkKeyWrong'));
-            if (
-                err instanceof ApiError &&
-                ['wrong_password', 'wrong_key', 'network'].includes(err.code)
-            ) {
-                return setError(
-                    t(`errors.${err.code as 'wrong_password' | 'wrong_key' | 'network'}`),
-                );
-            }
-            setError(t('errors.generic'));
+            setError(t(errorKey(err)));
         } finally {
             setBusy(false);
         }
@@ -213,9 +211,7 @@ export function FileCard({ file, description }: { file: RevealedFile; descriptio
             if (err instanceof EnvelopeError) setError(t('reveal.fileDamaged'));
             else if (err instanceof ApiError && err.code === 'not_found')
                 setError(t('reveal.fileGone'));
-            else if (err instanceof ApiError && err.code === 'network')
-                setError(t('errors.network'));
-            else setError(t('errors.generic'));
+            else setError(t(errorKey(err)));
         } finally {
             setProgress(null);
         }

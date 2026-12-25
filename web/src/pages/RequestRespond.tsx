@@ -1,7 +1,8 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ApiError, type Config, getConfig, requestInfo } from '@/api';
+import { ApiError, requestInfo } from '@/api';
 import { FileDrop } from '@/components/FileDrop';
+import { LoadError } from '@/components/LoadError';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -15,9 +16,12 @@ import {
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { Textarea } from '@/components/ui/textarea';
+import { loadConfig, useConfig } from '@/config';
 import { type Bytes, fromB64 } from '@/crypto/envelope';
+import { errorKey } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
-import { BadLinkError, openRequestLabel, respond } from '@/requests';
+import { useStatusRead } from '@/lib/useStatusRead';
+import { BadLinkError, openRequestLabel, respond, UploadExpiredError } from '@/requests';
 import { metaFits } from '@/secrets';
 import { Message } from './Reveal';
 
@@ -30,52 +34,50 @@ function pubFromFragment(): Bytes | null {
     }
 }
 
-type Phase = 'loading' | 'form' | 'sent' | 'answered' | 'gone' | 'badLink' | 'loadFailed';
-
 /** The page for the person asked: shows the label and sends one answer. */
 export function RequestRespond({ id }: { id: string }) {
     const { t, i18n } = useTranslation();
     const [reqPub] = useState(pubFromFragment);
-    const [phase, setPhase] = useState<Phase>(reqPub ? 'loading' : 'badLink');
-    const [config, setConfig] = useState<Config | null>(null);
-    const [label, setLabel] = useState('');
+    const read = useCallback(async () => {
+        const info = await requestInfo(id);
+        return {
+            open: info.state === 'open',
+            label: info.label ? await openRequestLabel(reqPub!, info.label) : '',
+        };
+    }, [id, reqPub]);
+    const {
+        data: info,
+        error: infoError,
+        load: loadInfo,
+    } = useStatusRead(reqPub && read, { onVisible: false });
+    const { config, error: configError } = useConfig();
+    // How submitting ended. It is final: no read of the request overrides it.
+    const [outcome, setOutcome] = useState<'sent' | 'answered' | 'gone' | null>(null);
     const [text, setText] = useState('');
     const [file, setFile] = useState<File>();
     const [progress, setProgress] = useState<number | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
 
-    useEffect(() => {
-        if (!reqPub) return;
-        (async () => {
-            try {
-                const [cfg, info] = await Promise.all([getConfig(), requestInfo(id)]);
-                setLabel(info.label ? await openRequestLabel(reqPub, info.label) : '');
-                setConfig(cfg);
-                setPhase(info.state === 'open' ? 'form' : 'answered');
-            } catch (err) {
-                if (err instanceof BadLinkError) setPhase('badLink');
-                else if (err instanceof ApiError && err.code === 'not_found') setPhase('gone');
-                else setPhase('loadFailed');
-            }
-        })();
-    }, [id, reqPub]);
-
-    switch (phase) {
-        case 'loading':
+    if (outcome === 'sent')
+        return <Message title={t('respond.sentTitle')} body={t('respond.sent')} />;
+    if (!reqPub || infoError instanceof BadLinkError)
+        return <Message title={t('respond.unavailableTitle')} body={t('respond.badLink')} />;
+    if (outcome === 'gone' || (infoError instanceof ApiError && infoError.code === 'not_found'))
+        return <Message title={t('respond.unavailableTitle')} body={t('respond.gone')} />;
+    if (outcome === 'answered' || info?.open === false)
+        return <Message title={t('respond.unavailableTitle')} body={t('respond.answered')} />;
+    if (!info || !config) {
+        const failure = infoError ?? (config ? null : configError);
+        if (!failure)
             return <p className="text-center text-muted-foreground">{t('common.loading')}</p>;
-        case 'badLink':
-            return <Message title={t('respond.unavailableTitle')} body={t('respond.badLink')} />;
-        case 'gone':
-            return <Message title={t('respond.unavailableTitle')} body={t('respond.gone')} />;
-        case 'answered':
-            return <Message title={t('respond.unavailableTitle')} body={t('respond.answered')} />;
-        case 'loadFailed':
-            return <Message title={t('respond.unavailableTitle')} body={t('errors.network')} />;
-        case 'sent':
-            return <Message title={t('respond.sentTitle')} body={t('respond.sent')} />;
+        return (
+            <LoadError
+                message={t(errorKey(failure))}
+                onRefresh={() => Promise.all([info ?? loadInfo(), config ?? loadConfig()])}
+            />
+        );
     }
-    if (!config || !reqPub) return null;
 
     const submit = async (e: FormEvent) => {
         e.preventDefault();
@@ -91,13 +93,16 @@ export function RequestRespond({ id }: { id: string }) {
         setBusy(true);
         try {
             await respond({ id, reqPub, text, file, onProgress: setProgress });
-            setPhase('sent');
+            setOutcome('sent');
         } catch (err) {
             const code = err instanceof ApiError ? err.code : '';
-            if (code === 'already_answered') setPhase('answered');
-            else if (code === 'not_found') setPhase('gone');
+            if (err instanceof UploadExpiredError) {
+                await loadInfo(); // is the request still open?
+                setError(t('create.uploadExpired'));
+            } else if (code === 'already_answered') setOutcome('answered');
+            else if (code === 'not_found') setOutcome('gone');
             else if (code === 'too_large') setError(file ? tooLarge : t('errors.too_large'));
-            else setError(t(code === 'network' ? 'errors.network' : 'errors.generic'));
+            else setError(t(errorKey(err)));
         } finally {
             setBusy(false);
             setProgress(null);
@@ -113,13 +118,13 @@ export function RequestRespond({ id }: { id: string }) {
                         <CardDescription>{t('respond.description')}</CardDescription>
                     </CardHeader>
                     <CardContent className="grid gap-8">
-                        {label && (
+                        {info.label && (
                             <div className="grid gap-1">
                                 <p className="text-sm text-muted-foreground">
                                     {t('respond.asked')}
                                 </p>
                                 <p className="font-medium break-words" data-testid="request-label">
-                                    {label}
+                                    {info.label}
                                 </p>
                             </div>
                         )}

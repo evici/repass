@@ -44,7 +44,8 @@
         "noteTooLong": "Die Notiz oder der Dateiname ist zu lang.",
         "fileTooLarge": "Diese Datei überschreitet die Grenze von {{max}}.",
         "uploadProgress": "Fortschritt des Uploads",
-        "uploading": "Wird verschlüsselt und hochgeladen… {{percent}} %"
+        "uploading": "Wird verschlüsselt und hochgeladen… {{percent}} %",
+        "uploadExpired": "Der Upload ist abgelaufen, bevor er fertig war. Versuchen Sie es noch einmal."
     },
     "created": {
         "title": "Ihr geheimer Link ist fertig",
@@ -66,7 +67,7 @@
         "reveal": "Geheimnis anzeigen",
         "working": "Wird entschlüsselt…",
         "revealedTitle": "Geheimnis",
-        "revealedOneTime": "Dieses Geheimnis wurde vom Server gelöscht. Kopieren Sie es jetzt; es wird nicht noch einmal angezeigt.",
+        "revealedOneTime": "Dieser Link kann nicht noch einmal geöffnet werden. Kopieren Sie das Geheimnis jetzt; es wird nicht noch einmal angezeigt.",
         "goneTitle": "Geheimnis nicht verfügbar",
         "gone": "Dieses Geheimnis existiert nicht, wurde bereits angesehen oder ist abgelaufen.",
         "badLink": "Dieser Link ist unvollständig oder beschädigt. Bitten Sie den Absender um einen neuen.",
@@ -75,7 +76,7 @@
         "linkKeyWrong": "Der Schlüssel in diesem Link passt nicht zum Geheimnis. Bitten Sie den Absender um einen neuen Link.",
         "undecryptable": "Das Geheimnis wurde geöffnet, konnte aber nicht entschlüsselt werden. Möglicherweise ist es jetzt gelöscht. Bitten Sie den Absender, es noch einmal zu teilen.",
         "fileTitle": "Datei",
-        "fileOneTime": "Dieser Link funktioniert nicht mehr. Speichern Sie die Datei jetzt: Sie kann einmal innerhalb von 15 Minuten heruntergeladen werden.",
+        "fileOneTime": "Dieser Link kann nicht noch einmal geöffnet werden. Speichern Sie die Datei innerhalb von 15 Minuten nach dem Öffnen auf dieser Seite. Nach diesem Download können Sie die Datei erneut speichern, solange Sie auf dieser Seite bleiben, ohne sie neu zu laden.",
         "fileReusable": "Speichern Sie die Datei innerhalb von 15 Minuten oder öffnen Sie den Link später erneut.",
         "fileName": "Name",
         "fileSize": "Größe",
@@ -85,15 +86,18 @@
         "save": "Datei speichern",
         "downloadProgress": "Fortschritt des Downloads",
         "downloading": "Wird heruntergeladen und entschlüsselt… {{percent}} %",
-        "fileGone": "Die Datei ist nicht mehr verfügbar. Sie kann nach dem Öffnen des Geheimnisses einmal innerhalb von 15 Minuten heruntergeladen werden.",
+        "fileGone": "Die Datei kann nicht mehr heruntergeladen werden. Das ist nur innerhalb von 15 Minuten nach dem Öffnen möglich, bei einer einmaligen Datei nur einmal.",
         "fileDamaged": "Die Integritätsprüfung der Datei ist fehlgeschlagen, deshalb wurde nichts gespeichert. Möglicherweise wurde sie beschädigt oder manipuliert. Bitten Sie den Absender, sie noch einmal zu teilen."
     },
     "errors": {
         "wrong_password": "Falsches Passwort. Nach 10 Fehlversuchen wird das Geheimnis gelöscht.",
         "wrong_key": "Falscher Schlüssel. Prüfen Sie, ob Sie den richtigen eingefügt haben.",
         "too_large": "Dieses Geheimnis ist zu lang.",
+        "account_changed": "Ihr Konto hat sich geändert, daher werden Sie nicht benachrichtigt. Prüfen Sie das Formular und versuchen Sie es dann noch einmal.",
         "invalid_expiry": "Diese Gültigkeitsdauer ist nicht erlaubt.",
         "network": "Der Server ist nicht erreichbar. Versuchen Sie es noch einmal.",
+        "rate_limited": "Zu viele Anfragen. Warten Sie eine Minute und versuchen Sie es dann noch einmal.",
+        "invalid_response": "Der Server hat unerwartet geantwortet. Versuchen Sie es später noch einmal.",
         "generic": "Etwas ist schiefgelaufen. Versuchen Sie es noch einmal.",
         "auth_required": "Ihre Anmeldung ist abgelaufen. Melden Sie sich erneut an und versuchen Sie es dann noch einmal."
     },
@@ -140,7 +144,7 @@
         "cancel": "Abbrechen",
         "invalidTitle": "Status nicht verfügbar",
         "invalid": "Dieser Statuslink ist ungültig, oder das Geheimnis wurde einen Tag nach seinem Ablauf entfernt.",
-        "burnedRefreshFailed": "Das Geheimnis wurde vernichtet, aber der neue Status konnte nicht geladen werden. Aktualisieren Sie die Seite, um ihn zu prüfen."
+        "burnedRefreshFailed": "Die Vernichtung wurde angenommen, aber der neue Status konnte nicht geladen werden. Klicken Sie auf „Aktualisieren“, um ihn zu prüfen."
     },
     "footer": {
         "source": "repass auf GitHub"
@@ -198,14 +202,14 @@
         "open": "Antwort öffnen",
         "openHint": "Die Antwort kann nur einmal geöffnet werden. Halten Sie sich bereit, sie zu kopieren oder zu speichern.",
         "answerTitle": "Antwort",
-        "answerConsumed": "Die Antwort wurde vom Server gelöscht. Kopieren Sie sie jetzt; sie wird nicht noch einmal angezeigt.",
+        "answerConsumed": "Die Antwort kann nicht noch einmal geöffnet werden. Kopieren Sie sie jetzt; sie wird nur auf dieser Seite angezeigt, bis Sie sie neu laden oder verlassen.",
         "undecryptable": "Die Antwort wurde geöffnet, konnte aber nicht entschlüsselt werden. Möglicherweise ist sie jetzt gelöscht. Bitten Sie den Absender, eine neue Anfrage zu beantworten.",
         "badAnswer": "Diese Antwort kann nicht entschlüsselt werden und wurde deshalb nicht geöffnet. Vernichten Sie diese Anfrage und senden Sie eine neue.",
         "burn": "Anfrage vernichten",
         "burnConfirm": "Diese Anfrage jetzt vernichten? Ihre Links funktionieren dann nicht mehr, eine vorhandene Antwort wird gelöscht, und das lässt sich nicht rückgängig machen.",
         "invalidTitle": "Abruf nicht verfügbar",
         "invalid": "Dieser Abruflink ist ungültig, oder die Anfrage wurde einen Tag nach ihrem Ablauf entfernt.",
-        "fileConsumed": "Die Antwort wurde vom Server gelöscht. Speichern Sie die Datei jetzt: Sie kann einmal innerhalb von 15 Minuten heruntergeladen werden."
+        "fileConsumed": "Die Antwort kann nicht noch einmal geöffnet werden. Speichern Sie die Datei innerhalb von 15 Minuten nach dem Öffnen auf dieser Seite. Nach diesem Download können Sie die Datei erneut speichern, solange Sie auf dieser Seite bleiben, ohne sie neu zu laden."
     },
     "auth": {
         "login": "Anmelden",

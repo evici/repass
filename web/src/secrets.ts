@@ -77,6 +77,8 @@ export interface CreatedSecret {
 /**
  * Encrypts and stores a secret: the text, or the file with the text as its note.
  * A file is uploaded by the file worker; onProgress gets the fraction sent.
+ * notify asks for an email; it is awaited right before the secret is sent, and
+ * nothing is sent if it throws.
  */
 export async function createSecret(input: {
     text: string;
@@ -84,13 +86,14 @@ export async function createSecret(input: {
     password: string;
     expiresIn: number;
     oneTime: boolean;
-    notify?: boolean;
+    notify?: () => Promise<void>;
     onProgress?: (fraction: number) => void;
 }): Promise<CreatedSecret> {
     const key = newKey(input.password !== '');
     const ks = await derive(key, input.password, argon2InWorker);
     const meta = await sealMeta(ks, encodeMeta(buildMeta(input.text, input.file)));
     const fileSize = input.file && streamSize(input.file.size);
+    await input.notify?.(); // last: the account may change during the steps above
     const res = await api.createSecret({
         expires_in: input.expiresIn,
         one_time: input.oneTime,
@@ -195,7 +198,13 @@ export async function downloadSecretFile(
     f: RevealedFile,
     onProgress: (fraction: number) => void,
 ): Promise<Blob> {
-    const job: FileJob = { op: 'download', keys: f.keys, id: f.id, token: f.downloadToken };
+    const job: FileJob = {
+        op: 'download',
+        keys: f.keys,
+        size: f.size,
+        id: f.id,
+        token: f.downloadToken,
+    };
     return (await runFileJob(job, (done) => onProgress(f.size > 0 ? done / f.size : 1)))!;
 }
 
