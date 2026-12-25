@@ -58,6 +58,14 @@ func wantErr(t *testing.T, got, want error) {
 	}
 }
 
+// at is a clock that stands still.
+func at(t time.Time) func() time.Time { return func() time.Time { return t } }
+
+func complete(s *SQLite, id, token string, now time.Time) error {
+	_, err := s.CompleteUpload(ctx, id, token, at(now))
+	return err
+}
+
 func TestCreateGeneratesIDsAndTokens(t *testing.T) {
 	s, _ := openStore(t)
 	a := create(t, s, NewSecret{Meta: []byte("m")})
@@ -207,7 +215,7 @@ func upload(t *testing.T, s *SQLite, c Created, parts ...string) {
 			t.Fatalf("part %d: %v", i, err)
 		}
 	}
-	if err := s.CompleteUpload(ctx, c.ID, c.UploadToken, t0); err != nil {
+	if _, err := s.CompleteUpload(ctx, c.ID, c.UploadToken, at(t0)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -253,13 +261,13 @@ func TestUploadErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantErr(t, s.AppendPart(ctx, c.ID, c.UploadToken, 0, strings.NewReader("abc"), t0), ErrOutOfOrder)
-	wantErr(t, s.CompleteUpload(ctx, c.ID, c.UploadToken, t0), ErrSizeMismatch)
+	wantErr(t, complete(s, c.ID, c.UploadToken, t0), ErrSizeMismatch)
 	wantErr(t, s.AppendPart(ctx, c.ID, c.UploadToken, 1, strings.NewReader("abcd"), t0), ErrTooLarge)
 	// A rejected part leaves the upload where it was.
 	if err := s.AppendPart(ctx, c.ID, c.UploadToken, 1, strings.NewReader("def"), t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CompleteUpload(ctx, c.ID, c.UploadToken, t0); err != nil {
+	if _, err := s.CompleteUpload(ctx, c.ID, c.UploadToken, at(t0)); err != nil {
 		t.Fatal(err)
 	}
 	o, _ := s.OpenSecret(ctx, c.ID, kver, ver, t0)
@@ -506,7 +514,7 @@ func TestUploadLocksDoNotLeak(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 6})
 	wantErr(t, s.AppendPart(ctx, "unknown", "x", 0, strings.NewReader("abc"), t0), ErrNotFound)
-	wantErr(t, s.CompleteUpload(ctx, "unknown", "x", t0), ErrNotFound)
+	wantErr(t, complete(s, "unknown", "x", t0), ErrNotFound)
 	wantErr(t, s.AppendPart(ctx, c.ID, "bogus", 0, strings.NewReader("abc"), t0), ErrNotFound)
 	if err := s.AppendPart(ctx, c.ID, c.UploadToken, 0, strings.NewReader("abc"), t0); err != nil {
 		t.Fatal(err)
@@ -525,13 +533,13 @@ func TestCompleteUploadIsIdempotent(t *testing.T) {
 	s, _ := openStore(t)
 	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 3})
 	upload(t, s, c, "abc")
-	if err := s.CompleteUpload(ctx, c.ID, c.UploadToken, t0); err != nil {
+	if _, err := s.CompleteUpload(ctx, c.ID, c.UploadToken, at(t0)); err != nil {
 		t.Fatalf("second complete: %v", err)
 	}
-	wantErr(t, s.CompleteUpload(ctx, c.ID, "bogus", t0), ErrNotFound)
+	wantErr(t, complete(s, c.ID, "bogus", t0), ErrNotFound)
 	wantErr(t, s.AppendPart(ctx, c.ID, c.UploadToken, 1, strings.NewReader("x"), t0), ErrNotFound)
 	if _, _, err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil {
 		t.Fatal(err)
 	}
-	wantErr(t, s.CompleteUpload(ctx, c.ID, c.UploadToken, t0), ErrNotFound)
+	wantErr(t, complete(s, c.ID, c.UploadToken, t0), ErrNotFound)
 }

@@ -52,7 +52,7 @@ func (a *api) createRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.emit(r, events.RequestCreated, c.ID, events.Event{ExpiresAt: &expires})
-	writeJSON(w, http.StatusCreated, map[string]string{"id": c.ID, "manage_token": c.ManageToken})
+	writeJSON(w, http.StatusCreated, map[string]string{"id": c.ID, "manage_token": c.ManageToken, "expires_at": rfc3339(expires)})
 }
 
 // labelJSON returns a label for JSON, nil when there is none.
@@ -102,16 +102,18 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request) {
 	}
 	ns.EphPub = ephPub
 	id := r.PathValue("id")
-	token, expires, err := a.st.Respond(r.Context(), id, proof, ns, a.now())
+	ans, err := a.st.Respond(r.Context(), id, proof, ns, a.now)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	a.emit(r, events.RequestAnswered, id, events.Event{HasFile: new(ns.HasFile), ExpiresAt: new(expires)})
-	a.notifyAnswer(r, id) // a no-op for a file answer until its upload completes
+	a.emit(r, events.RequestAnswered, id, events.Event{HasFile: new(ns.HasFile), ExpiresAt: new(ans.ExpiresAt)})
+	if !ns.HasFile { // a file answer is ready once its upload completes
+		a.answerReady(r, id, false, ans.ExpiresAt, ans.NotifyEmail)
+	}
 	resp := map[string]string{}
-	if token != "" {
-		resp["upload_token"] = token
+	if ans.UploadToken != "" {
+		resp["upload_token"] = ans.UploadToken
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }

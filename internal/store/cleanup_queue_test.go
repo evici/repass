@@ -50,7 +50,7 @@ func TestStaleSweepSparesReplacement(t *testing.T) {
 	}
 	check()
 	wantFiles(t, dir, r.ID+".part")
-	if err := s.CompleteUpload(ctx, r.ID, c.UploadToken, now); err != nil {
+	if _, err := s.CompleteUpload(ctx, r.ID, c.UploadToken, at(now)); err != nil {
 		t.Fatal(err)
 	}
 	check()
@@ -75,12 +75,12 @@ func TestReplacementRacingSweep(t *testing.T) {
 		})
 		wg.Go(func() {
 			ns := NewSecret{Meta: pwMeta, Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: true, FileSize: 1}
-			tok, _, err := s.Respond(ctx, r.ID, []byte("proof"), ns, now)
+			a, err := s.Respond(ctx, r.ID, []byte("proof"), ns, at(now))
 			if err == nil {
-				err = s.AppendPart(ctx, r.ID, tok, 0, strings.NewReader("n"), now)
+				err = s.AppendPart(ctx, r.ID, a.UploadToken, 0, strings.NewReader("n"), now)
 			}
 			if err == nil {
-				err = s.CompleteUpload(ctx, r.ID, tok, now)
+				_, err = s.CompleteUpload(ctx, r.ID, a.UploadToken, at(now))
 			}
 			if err != nil {
 				t.Errorf("replace: %v", err)

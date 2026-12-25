@@ -109,6 +109,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fset.StringVar(&cfg.auth.EmailClaim, "oidc-email-claim", "email", "ID token claim holding the user's email, e.g. preferred_username for Entra ID; email_verified is checked only for \"email\", so use a claim users cannot edit")
 	fset.Var(tokens{&cfg.auth.APITokens}, "api-token", "comma-separated API tokens as name:secret")
 	fset.StringVar(&cfg.auditLog, "audit-log", "", "file to append the JSON audit log to (default stdout)")
+	fset.BoolVar(&cfg.api.ReadyEvents, "request-ready-events", false, "also emit request.ready when a request's answer can be opened; request.answered only means it was submitted")
 	fset.StringVar(&cfg.webhookURL, "webhook-url", "", "URL to POST every event to (auth.denied capped per client IP), signed with --webhook-secret")
 	fset.StringVar(&cfg.webhookSecret, "webhook-secret", "", "HMAC-SHA256 key for the Repass-Signature header")
 	fset.StringVar(&cfg.mail.Host, "smtp-host", "", "SMTP relay for notification emails; enables the notify option for logged-in users")

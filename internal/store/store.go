@@ -280,11 +280,15 @@ func (s *SQLite) pendingUpload(ctx context.Context, id, token string, now time.T
 	if err != nil {
 		return u, err
 	}
-	if subtle.ConstantTimeCompare(tokenHash, hash([]byte(token))) != 1 ||
-		ms(now) >= expires || ms(now) >= created+UploadWindow.Milliseconds() {
+	if subtle.ConstantTimeCompare(tokenHash, hash([]byte(token))) != 1 || uploadOver(now, created, expires) {
 		return u, ErrNotFound
 	}
 	return u, nil
+}
+
+// uploadOver reports whether a pending upload has expired or used up its window.
+func uploadOver(now time.Time, created, expires int64) bool {
+	return ms(now) >= expires || ms(now) >= created+UploadWindow.Milliseconds()
 }
 
 // AppendPart appends the next sequential part (numbered from 0) of a file upload.
@@ -342,29 +346,38 @@ func (s *SQLite) AppendPart(ctx context.Context, id, token string, part int, r i
 	return nil
 }
 
+// Completed is what a CompleteUpload changed for a request. It is zero for a
+// plain secret and for a repeated complete.
+type Completed struct {
+	AnswerReady bool // this call made the request's answer ready
+	ExpiresAt   time.Time
+	NotifyEmail string // the requester's email when they asked to be told; else ""
+}
+
 // CompleteUpload makes a fully uploaded file secret available. Repeating it
 // with the same token succeeds while the secret is available, so a client
-// whose response was lost can retry.
-func (s *SQLite) CompleteUpload(ctx context.Context, id, token string, now time.Time) (err error) {
+// whose response was lost can retry. now is read again after every wait: the
+// upload must still be in time when it ends.
+func (s *SQLite) CompleteUpload(ctx context.Context, id, token string, now func() time.Time) (_ Completed, err error) {
 	defer func() { err = hideID(id, err) }()
 	defer s.lockUpload(id)()
-	u, err := s.pendingUpload(ctx, id, token, now)
+	u, err := s.pendingUpload(ctx, id, token, now())
 	if errors.Is(err, ErrNotFound) {
 		var tokenHash []byte
 		qerr := s.db.QueryRowContext(ctx, `SELECT upload_hash FROM secrets WHERE id = ? AND state = 'available' AND expires_at > ?`,
-			id, ms(now)).Scan(&tokenHash)
+			id, ms(now())).Scan(&tokenHash)
 		if qerr == nil && tokenHash != nil && subtle.ConstantTimeCompare(tokenHash, hash([]byte(token))) == 1 {
-			return nil
+			return Completed{}, nil
 		}
 		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-			return qerr
+			return Completed{}, qerr
 		}
 	}
 	if err != nil {
-		return err
+		return Completed{}, err
 	}
 	if u.written != u.size {
-		return ErrSizeMismatch
+		return Completed{}, ErrSizeMismatch
 	}
 	path, part := s.filePath(id), s.filePath(id)+".part"
 	merr := checkSize(path, u.size)
@@ -373,40 +386,70 @@ func (s *SQLite) CompleteUpload(ctx context.Context, id, token string, now time.
 		// An earlier complete was interrupted after its rename. A .part next
 		// to the whole file is a leftover.
 		if err := os.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return Completed{}, err
 		}
 	case errors.Is(merr, os.ErrNotExist), errors.Is(merr, ErrSizeMismatch):
 		if u.size == 0 {
 			if err := os.WriteFile(part, nil, 0o600); err != nil {
-				return err
+				return Completed{}, err
 			}
 		}
 		err := checkSize(part, u.size)
 		if errors.Is(err, os.ErrNotExist) {
-			return merr
+			return Completed{}, merr
 		}
 		if err != nil {
-			return err
+			return Completed{}, err
 		}
 		if err := os.Rename(part, path); err != nil {
-			return err
+			return Completed{}, err
 		}
 	default:
-		return merr
+		return Completed{}, merr
 	}
 	// On failure the upload stays pending, and a retry finds the moved file.
 	if err := s.syncDir(s.files); err != nil {
-		return err
+		return Completed{}, err
 	}
-	// upload_hash stays so a repeated complete succeeds; burn and expiry clear it.
-	res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'available' WHERE id = ? AND state = 'pending'`, id)
+	return s.markAvailable(ctx, id, now)
+}
+
+// markAvailable ends id's upload. If it is a request's answer, the requester's
+// email is handed over in the same transaction.
+func (s *SQLite) markAvailable(ctx context.Context, id string, now func() time.Time) (Completed, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return Completed{}, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound // burned or expired meanwhile; its queued cleanup deletes the file
+	defer tx.Rollback()
+	var answer bool
+	var created, expires int64
+	var email string
+	// upload_hash stays so a repeated complete succeeds; burn and expiry clear it.
+	err = tx.QueryRowContext(ctx, `UPDATE secrets SET state = 'available' WHERE id = ? AND state = 'pending'
+		RETURNING eph_pub IS NOT NULL, created_at, expires_at, COALESCE((SELECT r.notify_email FROM requests r WHERE r.id = secrets.id), '')`, id).
+		Scan(&answer, &created, &expires, &email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Completed{}, ErrNotFound // burned or expired meanwhile; its queued cleanup deletes the file
 	}
-	return nil
+	if err != nil {
+		return Completed{}, err
+	}
+	// Only now is there nothing left to wait for: the update took the write lock.
+	if uploadOver(now(), created, expires) {
+		return Completed{}, ErrNotFound // rolled back to pending; the sweep deletes the file
+	}
+	var c Completed
+	if answer {
+		c = Completed{AnswerReady: true, ExpiresAt: time.UnixMilli(expires), NotifyEmail: email}
+		if err := clearAnswerNotify(ctx, tx, id, email); err != nil {
+			return Completed{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Completed{}, err
+	}
+	return c, nil
 }
 
 // checkSize returns ErrSizeMismatch unless path is a regular file of size bytes.

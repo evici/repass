@@ -72,11 +72,11 @@ func mustSweep(t *testing.T, s *SQLite, now time.Time) []Expired {
 func respondFile(t *testing.T, s *SQLite, id string, now time.Time) Created {
 	t.Helper()
 	ns := NewSecret{Meta: pwMeta, Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: true, FileSize: 1}
-	tok, _, err := s.Respond(ctx, id, []byte("proof"), ns, now)
+	a, err := s.Respond(ctx, id, []byte("proof"), ns, at(now))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Created{ID: id, UploadToken: tok}
+	return Created{ID: id, UploadToken: a.UploadToken}
 }
 
 func TestFailedFileDeletionIsRetried(t *testing.T) {
@@ -210,7 +210,7 @@ func TestBurnAndSweepDuringSlowPart(t *testing.T) {
 	}}, t0); err != nil {
 		t.Fatal(err)
 	}
-	wantErr(t, s.CompleteUpload(ctx, stalled.ID, stalled.UploadToken, t0), ErrNotFound)
+	wantErr(t, complete(s, stalled.ID, stalled.UploadToken, t0), ErrNotFound)
 	mustSweep(t, s, t0.Add(time.Hour+2*time.Minute))
 	wantFiles(t, dir)
 }
@@ -224,7 +224,7 @@ func TestCompleteDoesNotReviveBurnedSecret(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup
-		wg.Go(func() { s.CompleteUpload(ctx, c.ID, c.UploadToken, t0) })
+		wg.Go(func() { s.CompleteUpload(ctx, c.ID, c.UploadToken, at(t0)) })
 		wg.Go(func() {
 			if _, burned, err := s.Burn(ctx, c.ID, c.StatusToken, t0); err != nil || !burned {
 				t.Errorf("burn = %v, %v", burned, err)
@@ -253,7 +253,7 @@ func TestCompleteUploadAfterInterruption(t *testing.T) {
 	}
 	wantErr(t, s.AppendPart(ctx, c.ID, c.UploadToken, 1, strings.NewReader("y"), t0), ErrTooLarge)
 	for range 2 {
-		if err := s.CompleteUpload(ctx, c.ID, c.UploadToken, t0); err != nil {
+		if _, err := s.CompleteUpload(ctx, c.ID, c.UploadToken, at(t0)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -289,7 +289,7 @@ func TestCompleteUploadChecksFileSize(t *testing.T) {
 				}
 				// A stray part must not pad the file to the right size.
 				wantErr(t, s.AppendPart(ctx, c.ID, c.UploadToken, 1, strings.NewReader("x"), t0), ErrTooLarge)
-				wantErr(t, s.CompleteUpload(ctx, c.ID, c.UploadToken, t0), want)
+				wantErr(t, complete(s, c.ID, c.UploadToken, t0), want)
 				state := "available"
 				if want != nil {
 					state = "pending"
@@ -330,7 +330,7 @@ func TestAppendPartAfterCrash(t *testing.T) {
 	if b, err := os.ReadFile(part); err != nil || string(b) != "abcd" {
 		t.Fatalf("part file = %q, %v", b, err)
 	}
-	if err := s.CompleteUpload(ctx, c.ID, c.UploadToken, t0); err != nil {
+	if _, err := s.CompleteUpload(ctx, c.ID, c.UploadToken, at(t0)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -402,7 +402,7 @@ func TestUploadAndReplacementRetryFailedSync(t *testing.T) {
 	s.syncDir = fail
 	ns := NewSecret{Meta: pwMeta, Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: true, FileSize: 1}
 	for range 2 {
-		_, _, err := s.Respond(ctx, r.ID, []byte("proof"), ns, t0)
+		_, err := s.Respond(ctx, r.ID, []byte("proof"), ns, at(t0))
 		wantErr(t, err, errSync)
 		if n := queued(t, s); n != 1 {
 			t.Fatalf("%d cleanups queued, want 1", n)
@@ -419,10 +419,10 @@ func TestUploadAndReplacementRetryFailedSync(t *testing.T) {
 	}
 	s.syncDir = fail
 	for range 2 {
-		wantErr(t, s.CompleteUpload(ctx, r.ID, c.UploadToken, t0), errSync)
+		wantErr(t, complete(s, r.ID, c.UploadToken, t0), errSync)
 	}
 	s.syncDir = syncDir
-	if err := s.CompleteUpload(ctx, r.ID, c.UploadToken, t0); err != nil {
+	if _, err := s.CompleteUpload(ctx, r.ID, c.UploadToken, at(t0)); err != nil {
 		t.Fatal(err)
 	}
 	wantFiles(t, dir, r.ID)
@@ -481,7 +481,7 @@ func TestReplacementAfterFailedDeletion(t *testing.T) {
 	old := respondFile(t, s, r.ID, t0)
 	unblock := block(t, dir, r.ID)
 	ns := NewSecret{Meta: pwMeta, Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: true, FileSize: 1}
-	if _, _, err := s.Respond(ctx, r.ID, []byte("proof"), ns, t0); err == nil {
+	if _, err := s.Respond(ctx, r.ID, []byte("proof"), ns, at(t0)); err == nil {
 		t.Fatal("respond over blocked files succeeded")
 	}
 	unblock()
