@@ -524,6 +524,9 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) {
 	err := a.st.ReadFile(r.Context(), r.PathValue("id"), authToken(r, "Download"), fw, a.now())
 	switch {
 	case err == nil:
+	case errors.Is(err, store.ErrFileCleanup):
+		// The client has the whole file; the sweeper retries the deletion.
+		log.Printf("api: download: %v", err)
 	case !fw.started:
 		writeStoreError(w, err)
 	default:

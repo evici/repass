@@ -376,18 +376,40 @@ const minTextBytes = 256
 
 type sweeper interface {
 	Sweep(ctx context.Context, now time.Time) ([]store.Expired, error)
+	CleanUp(ctx context.Context, now time.Time) (more bool, err error)
 }
 
-// sweepEvery runs sweep on every tick until ctx is done.
+// sweepEvery runs sweepOn with a tick per interval.
 func sweepEvery(ctx context.Context, st sweeper, interval time.Duration, emit func(events.Event)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	sweepOn(ctx, st, tick.C, emit)
+}
+
+// sweepOn runs sweep on every tick until ctx is done. A sweep deletes a limited
+// number of files, so CleanUp then works off the rest without waiting for the
+// next tick, which still gets its sweep if it comes before the end.
+func sweepOn(ctx context.Context, st sweeper, ticks <-chan time.Time, emit func(events.Event)) {
 	for {
+		var now time.Time
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-tick.C:
+		case now = <-ticks:
 			sweep(ctx, st, now, emit)
+		}
+		for more := true; more; {
+			select {
+			case <-ctx.Done():
+				return
+			case now = <-ticks:
+				sweep(ctx, st, now, emit)
+			default:
+			}
+			var err error
+			if more, err = st.CleanUp(ctx, now); err != nil {
+				log.Printf("sweep: %v", err)
+			}
 		}
 	}
 }

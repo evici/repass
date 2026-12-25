@@ -134,28 +134,24 @@ func requestWithToken(ctx context.Context, db queryer, id, manageToken string, n
 // abandoned is replaced, so a failed upload doesn't use up the request.
 func (s *SQLite) Respond(ctx context.Context, id string, proof []byte, ns NewSecret, now time.Time) (string, time.Time, error) {
 	defer s.lockUpload(id)()
+	// The old answer goes first, in its own transaction, so that no answer
+	// ever refers to files already deleted. The lock keeps others off id.
+	if err := s.dropAnswer(ctx, id, proof, now); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := s.removeFiles(id); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := s.syncDir(s.files); err != nil {
+		return "", time.Time{}, err // the cleanup stays queued; a retry syncs again
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	defer tx.Rollback()
-	r, err := loadRequest(ctx, tx, id, now)
+	r, err := openRequest(ctx, tx, id, proof, now) // it may have expired meanwhile
 	if err != nil {
-		return "", time.Time{}, err
-	}
-	if subtle.ConstantTimeCompare(r.proofHash, hash(proof)) != 1 {
-		return "", time.Time{}, ErrNotFound
-	}
-	switch r.State {
-	case "answered", "opened":
-		return "", time.Time{}, ErrAnswered
-	case "burned", "expired":
-		return "", time.Time{}, ErrNotFound
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE id = ? AND eph_pub IS NOT NULL`, id); err != nil {
-		return "", time.Time{}, err
-	}
-	if err := s.removeFiles(id); err != nil {
 		return "", time.Time{}, err
 	}
 	ns.OneTime, ns.ExpiresAt = true, r.ExpiresAt
@@ -163,7 +159,52 @@ func (s *SQLite) Respond(ctx context.Context, id string, proof []byte, ns NewSec
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	// The old answer's cleanup is done, and must not reach the new one's files.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM file_cleanups WHERE id = ?`, id); err != nil {
+		return "", time.Time{}, err
+	}
 	return c.UploadToken, r.ExpiresAt, tx.Commit()
+}
+
+// openRequest loads a request that proof may still answer.
+func openRequest(ctx context.Context, db queryer, id string, proof []byte, now time.Time) (Request, error) {
+	r, err := loadRequest(ctx, db, id, now)
+	if err != nil {
+		return Request{}, err
+	}
+	if subtle.ConstantTimeCompare(r.proofHash, hash(proof)) != 1 {
+		return Request{}, ErrNotFound
+	}
+	switch r.State {
+	case "answered", "opened":
+		return Request{}, ErrAnswered
+	case "burned", "expired":
+		return Request{}, ErrNotFound
+	}
+	return r, nil
+}
+
+// dropAnswer deletes an open request's pending or abandoned answer, if any,
+// and queues the cleanup of its files.
+func (s *SQLite) dropAnswer(ctx context.Context, id string, proof []byte, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := openRequest(ctx, tx, id, proof, now); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE id = ? AND eph_pub IS NOT NULL`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if err := scheduleCleanup(ctx, tx, id, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // TakeAnswerNotify returns the requester's notify email once the request's
@@ -223,11 +264,11 @@ func (s *SQLite) BurnRequest(ctx context.Context, id, manageToken string, now ti
 		WHERE id = ? AND eph_pub IS NOT NULL AND state IN ('pending', 'available')`, id); err != nil {
 		return r, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, id); err != nil {
+	if err := endDownloads(ctx, tx, id, now); err != nil {
 		return r, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return r, false, err
 	}
-	return r, true, s.removeFiles(id)
+	return r, true, s.removeLocked(ctx, id)
 }

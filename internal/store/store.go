@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,6 +46,9 @@ var (
 	ErrAnswered      = errors.New("store: request already answered")
 	// ErrBurnedAttempts is the wrong password that burned the secret; it is also ErrWrongPassword.
 	ErrBurnedAttempts = fmt.Errorf("%w; secret burned", ErrWrongPassword)
+	// ErrFileCleanup is a ReadFile that sent the whole file and revoked its
+	// tokens, but failed to delete it; the deletion stays queued for Sweep.
+	ErrFileCleanup = errors.New("store: file sent but not deleted yet")
 )
 
 //go:embed migrations/*.sql
@@ -57,6 +61,10 @@ type SQLite struct {
 
 	uploadMu sync.Mutex
 	uploads  map[string]*uploadLock // per-secret locks serialising part appends; dropped when unused
+
+	// Replaced by tests.
+	syncDir     func(path string) error
+	maxCleanups int // tried by one sweep
 }
 
 type uploadLock struct {
@@ -83,7 +91,7 @@ func Open(dataDir string) (*SQLite, error) {
 	// check-then-update sequences below atomic. Ceiling: one writer at a time;
 	// revisit if profiling shows DB contention (file bytes are copied outside it).
 	db.SetMaxOpenConns(1)
-	s := &SQLite{db: db, files: files, uploads: map[string]*uploadLock{}}
+	s := &SQLite{db: db, files: files, uploads: map[string]*uploadLock{}, syncDir: syncDir, maxCleanups: maxCleanups}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -228,13 +236,28 @@ func (s *SQLite) lockUpload(id string) func() {
 	l.refs++
 	s.uploadMu.Unlock()
 	l.Lock()
-	return func() {
-		l.Unlock()
-		s.uploadMu.Lock()
-		if l.refs--; l.refs == 0 {
-			delete(s.uploads, id)
-		}
-		s.uploadMu.Unlock()
+	return func() { s.unlockUpload(id, l) }
+}
+
+// tryLockUpload is lockUpload that reports false instead of waiting.
+func (s *SQLite) tryLockUpload(id string) (unlock func(), ok bool) {
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	if s.uploads[id] != nil {
+		return nil, false
+	}
+	l := &uploadLock{refs: 1}
+	l.Lock()
+	s.uploads[id] = l
+	return func() { s.unlockUpload(id, l) }, true
+}
+
+func (s *SQLite) unlockUpload(id string, l *uploadLock) {
+	l.Unlock()
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	if l.refs--; l.refs == 0 {
+		delete(s.uploads, id)
 	}
 }
 
@@ -276,16 +299,34 @@ func (s *SQLite) AppendPart(ctx context.Context, id, token string, part int, r i
 	if part != u.nextPart {
 		return ErrOutOfOrder
 	}
-	f, err := os.OpenFile(s.filePath(id)+".part", os.O_WRONLY|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err := f.Seek(u.written, io.SeekStart); err != nil {
-		return err
-	}
 	remaining := u.size - u.written
-	n, err := io.Copy(f, io.LimitReader(r, remaining+1))
+	// With nothing remaining, the file is left alone: an interrupted complete
+	// may have moved it, and any bytes sent are rejected below.
+	var dst io.Writer = io.Discard
+	undo := func() error { return nil }
+	if remaining > 0 {
+		f, err := os.OpenFile(s.filePath(id)+".part", os.O_WRONLY|os.O_CREATE, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if fi.Size() < u.written {
+			return errors.New("store: bytes of earlier parts are missing")
+		}
+		undo = func() error { return f.Truncate(u.written) }
+		if err := undo(); err != nil { // drops what a part cut short by a crash wrote
+			return err
+		}
+		if _, err := f.Seek(u.written, io.SeekStart); err != nil {
+			return err
+		}
+		dst = f
+	}
+	n, err := io.Copy(dst, io.LimitReader(r, remaining+1))
 	if err == nil && n > remaining {
 		err = ErrTooLarge
 	}
@@ -293,8 +334,8 @@ func (s *SQLite) AppendPart(ctx context.Context, id, token string, part int, r i
 		_, err = s.db.ExecContext(ctx, `UPDATE secrets SET written = written + ?, next_part = next_part + 1 WHERE id = ?`, n, id)
 	}
 	if err != nil {
-		if terr := f.Truncate(u.written); terr != nil {
-			return errors.Join(err, terr)
+		if uerr := undo(); uerr != nil {
+			return errors.Join(err, uerr)
 		}
 		return err
 	}
@@ -325,18 +366,59 @@ func (s *SQLite) CompleteUpload(ctx context.Context, id, token string, now time.
 	if u.written != u.size {
 		return ErrSizeMismatch
 	}
-	part := s.filePath(id) + ".part"
-	if u.size == 0 {
-		if err := os.WriteFile(part, nil, 0o600); err != nil {
+	path, part := s.filePath(id), s.filePath(id)+".part"
+	merr := checkSize(path, u.size)
+	switch {
+	case merr == nil:
+		// An earlier complete was interrupted after its rename. A .part next
+		// to the whole file is a leftover.
+		if err := os.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	case errors.Is(merr, os.ErrNotExist), errors.Is(merr, ErrSizeMismatch):
+		if u.size == 0 {
+			if err := os.WriteFile(part, nil, 0o600); err != nil {
+				return err
+			}
+		}
+		err := checkSize(part, u.size)
+		if errors.Is(err, os.ErrNotExist) {
+			return merr
+		}
+		if err != nil {
+			return err
+		}
+		if err := os.Rename(part, path); err != nil {
+			return err
+		}
+	default:
+		return merr
 	}
-	if err := os.Rename(part, s.filePath(id)); err != nil {
+	// On failure the upload stays pending, and a retry finds the moved file.
+	if err := s.syncDir(s.files); err != nil {
 		return err
 	}
 	// upload_hash stays so a repeated complete succeeds; burn and expiry clear it.
-	_, err = s.db.ExecContext(ctx, `UPDATE secrets SET state = 'available' WHERE id = ?`, id)
-	return err
+	res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'available' WHERE id = ? AND state = 'pending'`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound // burned or expired meanwhile; its queued cleanup deletes the file
+	}
+	return nil
+}
+
+// checkSize returns ErrSizeMismatch unless path is a regular file of size bytes.
+func checkSize(path string, size int64) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() != size {
+		return ErrSizeMismatch
+	}
+	return nil
 }
 
 type Opened struct {
@@ -391,7 +473,7 @@ func (s *SQLite) openSecret(ctx context.Context, id string, keyVerifier, verifie
 			return Opened{}, ErrWrongKey
 		}
 		burn := failed+1 >= MaxFailedAttempts
-		err := s.failAttempt(ctx, tx, id, burn)
+		err := s.failAttempt(ctx, tx, id, burn, now)
 		switch {
 		case errors.Is(err, errCommitted):
 			// Burned, but deleting its files failed.
@@ -419,13 +501,18 @@ func (s *SQLite) openSecret(ctx context.Context, id string, keyVerifier, verifie
 			hash([]byte(o.DownloadToken)), id, ms(now.Add(DownloadTTL))); err != nil {
 			return Opened{}, err
 		}
+		if o.OneTime {
+			if err := scheduleCleanup(ctx, tx, id, now.Add(DownloadTTL)); err != nil {
+				return Opened{}, err
+			}
+		}
 	}
 	return o, tx.Commit()
 }
 
 // failAttempt records a wrong password inside tx and commits it, burning the
 // secret when burn is set.
-func (s *SQLite) failAttempt(ctx context.Context, tx *sql.Tx, id string, burn bool) error {
+func (s *SQLite) failAttempt(ctx context.Context, tx *sql.Tx, id string, burn bool, now time.Time) error {
 	q := `UPDATE secrets SET failed_attempts = failed_attempts + 1 WHERE id = ?`
 	if burn {
 		q = `UPDATE secrets SET failed_attempts = failed_attempts + 1, state = 'burned', burn_reason = 'attempts', meta = NULL, notify_email = '' WHERE id = ?`
@@ -434,7 +521,7 @@ func (s *SQLite) failAttempt(ctx context.Context, tx *sql.Tx, id string, burn bo
 		return err
 	}
 	if burn {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, id); err != nil {
+		if err := endDownloads(ctx, tx, id, now); err != nil {
 			return err
 		}
 	}
@@ -442,7 +529,7 @@ func (s *SQLite) failAttempt(ctx context.Context, tx *sql.Tx, id string, burn bo
 		return err
 	}
 	if burn {
-		if err := s.removeFiles(id); err != nil {
+		if err := s.removeNow(ctx, id); err != nil {
 			return fmt.Errorf("%w: %w", errCommitted, err)
 		}
 	}
@@ -454,6 +541,7 @@ var errCommitted = errors.New("burn committed")
 
 // ReadFile copies a secret's encrypted file to w. For one-time secrets the file
 // and its tokens are deleted after a complete copy; a failed copy keeps both.
+// ErrFileCleanup means the copy succeeded and only deleting the file failed.
 func (s *SQLite) ReadFile(ctx context.Context, id, token string, w io.Writer, now time.Time) (err error) {
 	defer func() { err = hideID(id, err) }()
 	var oneTime bool
@@ -480,10 +568,21 @@ func (s *SQLite) ReadFile(ctx context.Context, id, token string, w io.Writer, no
 	if !oneTime {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, id); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	return s.removeFiles(id)
+	defer tx.Rollback()
+	if err := endDownloads(ctx, tx, id, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := s.removeNow(ctx, id); err != nil {
+		return fmt.Errorf("%w: %w", ErrFileCleanup, err)
+	}
+	return nil
 }
 
 type Status struct {
@@ -523,7 +622,8 @@ func (s *SQLite) Status(ctx context.Context, id, statusToken string, now time.Ti
 		t := time.UnixMilli(opened.Int64)
 		st.OpenedAt = &t
 	}
-	if (st.State == "pending" || st.State == "available") && ms(now) >= expires {
+	if (st.State == "pending" || st.State == "available") && ms(now) >= expires ||
+		st.State == "pending" && ms(now) >= created+UploadWindow.Milliseconds() {
 		st.State = "expired"
 	}
 	return st, nil
@@ -535,18 +635,27 @@ func (s *SQLite) Burn(ctx context.Context, id, statusToken string, now time.Time
 	if st, err = s.Status(ctx, id, statusToken, now); err != nil {
 		return Status{}, false, err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL, notify_email = ''
-		WHERE id = ? AND state IN ('pending', 'available') AND expires_at > ?`, id, ms(now))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return st, false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL, notify_email = ''
+		WHERE id = ? AND (state = 'available' OR state = 'pending' AND created_at > ?) AND expires_at > ?`,
+		id, ms(now.Add(-UploadWindow)), ms(now))
 	if err != nil {
 		return st, false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return st, false, nil
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, id); err != nil {
-		return st, true, err
+	if err := endDownloads(ctx, tx, id, now); err != nil {
+		return st, false, err
 	}
-	return st, true, s.removeFiles(id)
+	if err := tx.Commit(); err != nil {
+		return st, false, err
+	}
+	return st, true, s.removeNow(ctx, id)
 }
 
 // Expired is a secret or request that Sweep expired.
@@ -567,10 +676,12 @@ const dueSecrets = `SELECT id, eph_pub IS NOT NULL, one_time, has_file, expires_
 	SELECT id, eph_pub IS NOT NULL, one_time, has_file, expires_at FROM secrets
 	WHERE state = 'pending' AND created_at <= ?2 AND expires_at > ?1`
 
+const dropExpiredDownloads = `DELETE FROM downloads WHERE expires_at <= ?`
+
 // Sweep expires due secrets, stalled uploads, and requests (returning them;
 // a request's answer is reported as the request, and an abandoned answer
-// upload not at all), deletes files no longer downloadable, drops old
-// tombstones and expired sessions, and truncates the WAL so consumed
+// upload not at all), deletes files no longer downloadable (up to a limit;
+// CleanUp does the rest), drops old tombstones and expired sessions, and truncates the WAL so consumed
 // ciphertext does not linger on disk.
 func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 	// Requests first: expiring their answers below would hide whether they had a file.
@@ -602,13 +713,9 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 	if err != nil {
 		return nil, err
 	}
-	type due struct {
-		Expired
-		answer bool
-	}
-	var secrets []due
+	var secrets []dueSecret
 	for rows.Next() {
-		var d due
+		var d dueSecret
 		var exp int64
 		if err := rows.Scan(&d.ID, &d.answer, &d.OneTime, &d.HasFile, &exp); err != nil {
 			rows.Close()
@@ -628,44 +735,26 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 	// A file that can't be removed doesn't stop the sweep: its error is
 	// collected and returned at the end, after everything else has run.
 	var fileErrs []error
-	fail := func(err error) ([]Expired, error) { return expired, errors.Join(append(fileErrs, err)...) }
-	for _, d := range secrets {
-		// The state guard skips a secret burned since the select.
-		res, err := s.db.ExecContext(ctx, `UPDATE secrets SET state = 'expired', meta = NULL, upload_hash = NULL, notify_email = ''
-			WHERE id = ? AND state IN ('pending', 'available')`, d.ID)
+	fail := func(err error) ([]Expired, error) { return expired, errors.Join(joinFileErrors(fileErrs), err) }
+	for batch := range slices.Chunk(secrets, cleanupBatch) {
+		ended, err := s.expireSecrets(ctx, batch, now)
 		if err != nil {
 			return fail(err)
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			continue
-		}
-		if !d.answer {
-			expired = append(expired, d.Expired)
-		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, d.ID); err != nil {
-			return fail(err)
-		}
-		if err := s.removeFiles(d.ID); err != nil {
-			fileErrs = append(fileErrs, err)
+		for _, d := range ended {
+			if !d.answer {
+				expired = append(expired, d.Expired)
+			}
 		}
 	}
 
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM downloads WHERE expires_at <= ?`, ms(now)); err != nil {
+	if _, err := s.db.ExecContext(ctx, dropExpiredDownloads, ms(now)); err != nil {
 		return fail(err)
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT id FROM secrets WHERE state = 'opened' AND has_file
-		AND NOT EXISTS (SELECT 1 FROM downloads WHERE secret_id = secrets.id)`)
+	errs, err := s.cleanUpDue(ctx, now, s.maxCleanups)
+	fileErrs = append(fileErrs, errs...)
 	if err != nil {
 		return fail(err)
-	}
-	spent, err := collect(rows)
-	if err != nil {
-		return fail(err)
-	}
-	for _, id := range spent {
-		if err := s.removeFiles(id); err != nil {
-			fileErrs = append(fileErrs, err)
-		}
 	}
 
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE expires_at <= ?`, ms(now.Add(-TombstoneTTL))); err != nil {
@@ -684,7 +773,46 @@ func (s *SQLite) Sweep(ctx context.Context, now time.Time) ([]Expired, error) {
 	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		return fail(err)
 	}
-	return expired, errors.Join(fileErrs...)
+	return expired, joinFileErrors(fileErrs)
+}
+
+// dueSecret is a row of dueSecrets.
+type dueSecret struct {
+	Expired
+	answer bool // a request's answer
+}
+
+// expireSecrets expires a batch of due secrets in one transaction and returns
+// those it changed. It checks each again: since the select, a secret may have
+// been opened or burned, or a request's stalled answer replaced.
+func (s *SQLite) expireSecrets(ctx context.Context, batch []dueSecret, now time.Time) ([]dueSecret, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var ended []dueSecret
+	for _, d := range batch {
+		res, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'expired', meta = NULL, upload_hash = NULL, notify_email = ''
+			WHERE id = ?1 AND (state IN ('pending', 'available') AND expires_at <= ?2 OR state = 'pending' AND created_at <= ?3)`,
+			d.ID, ms(now), ms(now.Add(-UploadWindow)))
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
+		// Queued by expiry time, it goes before cleanups that keep failing.
+		due := now
+		if d.ExpiresAt.Before(now) {
+			due = d.ExpiresAt
+		}
+		if err := endDownloads(ctx, tx, d.ID, due); err != nil {
+			return nil, err
+		}
+		ended = append(ended, d)
+	}
+	return ended, tx.Commit()
 }
 
 func collect(rows *sql.Rows) ([]string, error) {

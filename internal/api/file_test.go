@@ -2,14 +2,18 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,6 +277,98 @@ func TestOneTimeFileDownloadsOnce(t *testing.T) {
 	wantRec(t, f.download(t, id, tok), http.StatusNotFound, "not_found")
 	code, out := f.open(t, id, verifier)
 	wantCode(t, code, out, http.StatusNotFound, "not_found")
+}
+
+// captureLog collects what is logged during the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+	return &buf
+}
+
+// A file sent in full is a good download even if deleting it then fails: the
+// failure is only logged, without the raw id, and the token is spent.
+func TestDownloadSucceedsWhenCleanupFails(t *testing.T) {
+	cases := map[string]func(t *testing.T, f *fixture, id string){
+		"remove": func(t *testing.T, f *fixture, id string) { f.blockFiles(t, id) },
+		"sync": func(t *testing.T, f *fixture, _ string) {
+			files := filepath.Join(f.dir, "files")
+			if err := os.Chmod(files, 0o300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(files, 0o700) })
+			if d, err := os.Open(files); err == nil {
+				d.Close()
+				t.Skip("directory permissions are not enforced")
+			}
+		},
+	}
+	for name, breakCleanup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, defaultCfg)
+			id, ct := f.uploadedFile(t, 100_000, true)
+			tok := f.downloadToken(t, id)
+			breakCleanup(t, f, id)
+			logged := captureLog(t)
+			rec := f.download(t, id, tok)
+			wantRec(t, rec, http.StatusOK, "")
+			if !bytes.Equal(rec.Body.Bytes(), ct) {
+				t.Fatal("download differs from upload")
+			}
+			if l := logged.String(); !strings.Contains(l, "api: download:") || strings.Contains(l, id) {
+				t.Errorf("log = %q; want the failure without the id", l)
+			}
+			wantRec(t, f.download(t, id, tok), http.StatusNotFound, "not_found")
+		})
+	}
+}
+
+// writerFunc is a ResponseWriter with its own Write.
+type writerFunc struct {
+	http.ResponseWriter
+	write func(p []byte) (int, error)
+}
+
+func (w writerFunc) Write(p []byte) (int, error) { return w.write(p) }
+
+// A download that breaks off, or whose token can't be revoked, aborts the
+// connection and can be repeated.
+func TestDownloadAbortsBeforeRevocation(t *testing.T) {
+	for _, name := range []string{"write fails", "revocation fails"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, defaultCfg)
+			id, ct := f.uploadedFile(t, 1000, true)
+			tok := f.downloadToken(t, id)
+			captureLog(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			w := writerFunc{httptest.NewRecorder(), func(p []byte) (int, error) {
+				if name == "write fails" {
+					return 0, errors.New("connection lost")
+				}
+				cancel() // the database transaction after the copy fails
+				return len(p), nil
+			}}
+			req := httptest.NewRequestWithContext(ctx, "GET", "/api/secrets/"+id+"/file", nil)
+			req.Header.Set("Authorization", "Download "+tok)
+			func() {
+				defer func() {
+					if p := recover(); p != http.ErrAbortHandler {
+						t.Errorf("panic = %v, want ErrAbortHandler", p)
+					}
+				}()
+				f.h.ServeHTTP(w, req)
+			}()
+			rec := f.download(t, id, tok)
+			wantRec(t, rec, http.StatusOK, "")
+			if !bytes.Equal(rec.Body.Bytes(), ct) {
+				t.Fatal("repeated download differs from upload")
+			}
+		})
+	}
 }
 
 // R8.5: a download token is valid for 15 minutes and only for its secret.
