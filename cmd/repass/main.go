@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,13 +16,16 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -31,13 +36,16 @@ import (
 
 const usage = `Usage:
   repass send [FILE|-] [--expiry 1d] [--keep] [--password] [--split]
+              [--status-file PATH | --no-status]
       Encrypts FILE, or text from stdin, and prints the link (and, with --split,
-      the key on a second line). The private status link goes to stderr.
-  repass get <link> [--key KEY] [--password] [-o PATH]
-      Opens a link. Text goes to stdout; a file is saved under its own name in
-      the current directory (never overwriting), or to PATH (- for stdout).
-      A file is renamed into place only once fully verified; with -o - output
-      streams as it decrypts, so check the exit status.
+      the key on a second line). The private status link goes to stderr, to a new
+      file only you can read (--status-file), or nowhere (--no-status).
+  repass get <link|-> [--key KEY] [--password] [-o PATH] [--stream]
+      Opens a link, or with - the link on stdin, which keeps it out of the shell
+      history. Text goes to stdout; a file is saved under its own name in the
+      current directory (never overwriting), or to PATH (- for stdout).
+      A file is written to PATH or stdout only once fully verified. With -o -,
+      --stream writes it as it decrypts: check the exit status before using it.
 
 Environment:
   REPASS_URL    server for send, e.g. https://repass.example.com
@@ -56,7 +64,10 @@ var retryDelay = time.Second // doubled after each retry
 // received. It bounds a hung server without capping slow, large transfers.
 var stallTimeout = time.Minute
 
-var errStalled = errors.New("the server stopped responding")
+var (
+	errStalled         = errors.New("the server stopped responding")
+	errInvalidResponse = errors.New("the server sent an invalid response")
+)
 
 var b64 = base64.RawURLEncoding
 
@@ -66,6 +77,7 @@ type env struct {
 	stdout, stderr io.Writer
 	getenv         func(string) string
 	prompt         func(label string) (string, error) // reads a password without echo
+	ask            func(label string) (string, error) // reads a line; nil without a terminal
 	client         *http.Client
 }
 
@@ -74,7 +86,39 @@ func main() {
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 		getenv: os.Getenv, prompt: promptTTY, client: http.DefaultClient,
 	}
+	if isTerminal(os.Stderr) { // otherwise nobody may be there to answer
+		e.ask = askTTY
+	}
 	os.Exit(run(context.Background(), os.Args[1:], e))
+}
+
+// askTTY reads a line from the terminal.
+func askTTY(label string) (string, error) {
+	in, out, err := openTTY()
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	defer out.Close()
+	// Ctrl-C ends the prompt rather than the process, so temp files get removed.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(interrupt)
+	fmt.Fprint(out, label)
+	var line string
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		line, err = bufio.NewReader(io.LimitReader(in, 4096)).ReadString('\n')
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return strings.TrimRight(line, "\r\n"), err
+	case <-interrupt:
+		fmt.Fprintln(out)
+		return "", errors.New("interrupted")
+	}
 }
 
 // promptTTY reads a password from the terminal, so stdin stays free for the secret.
@@ -116,8 +160,11 @@ func run(ctx context.Context, args []string, e *env) int {
 func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 			return nil, err
+		} else if err != nil {
+			// The flag package's error repeats the argument, which may be a secret.
+			return nil, errors.New("unknown option or bad option value")
 		}
 		if fs.NArg() == 0 {
 			return pos, nil
@@ -129,7 +176,7 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func newFlags(name string, e *env) *flag.FlagSet {
 	fs := flag.NewFlagSet("repass "+name, flag.ContinueOnError)
-	fs.SetOutput(e.stderr)
+	fs.SetOutput(io.Discard) // see parseArgs
 	fs.Usage = func() { fmt.Fprint(e.stderr, usage) }
 	return fs
 }
@@ -146,7 +193,7 @@ func parseExpiry(s string) (int64, error) {
 		d, err = time.ParseDuration(s)
 	}
 	if err != nil || d <= 0 || d%time.Second != 0 {
-		return 0, fmt.Errorf("invalid expiry %q (use e.g. 1h, 1d, 1w, 90m)", s)
+		return 0, errors.New("invalid expiry (use e.g. 1h, 1d, 1w, 90m)")
 	}
 	return int64(d / time.Second), nil
 }
@@ -178,12 +225,21 @@ func send(ctx context.Context, args []string, e *env) error {
 	keep := fs.Bool("keep", false, "allow opening until expiry instead of once")
 	withPassword := fs.Bool("password", false, "also require a password (prompted)")
 	split := fs.Bool("split", false, "print the key separately from the link")
+	noStatus := fs.Bool("no-status", false, "don't output the private status link")
+	var statusPath *string
+	fs.Func("status-file", "write the private status link to this new file", func(s string) error {
+		statusPath = &s
+		return nil
+	})
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 1 {
 		return errors.New("send takes at most one FILE")
+	}
+	if *noStatus && statusPath != nil {
+		return errors.New("use either --status-file or --no-status")
 	}
 	expiresIn, err := parseExpiry(*expiry)
 	if err != nil {
@@ -192,6 +248,12 @@ func send(ctx context.Context, args []string, e *env) error {
 	base := strings.TrimRight(e.getenv("REPASS_URL"), "/")
 	if base == "" {
 		return errors.New("set REPASS_URL to the server address")
+	}
+	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("REPASS_URL must be a full address, such as https://repass.example.com")
+	}
+	if strings.ContainsFunc(e.getenv("REPASS_TOKEN"), unicode.IsControl) {
+		return errors.New("REPASS_TOKEN contains a line break or control character")
 	}
 
 	var password string
@@ -216,21 +278,21 @@ func send(ctx context.Context, args []string, e *env) error {
 	var fileSize int64
 	if len(pos) == 1 && pos[0] != "-" {
 		if file, err = os.Open(pos[0]); err != nil {
-			return err
+			return fmt.Errorf("can't open FILE: %w", pathless(err))
 		}
 		defer file.Close()
 		st, err := file.Stat()
 		if err != nil {
-			return err
+			return pathless(err)
 		}
 		if !st.Mode().IsRegular() {
-			return fmt.Errorf("%s is not a regular file", pos[0])
+			return errors.New("FILE is not a regular file")
 		}
 		fileSize = st.Size()
 		name := filepath.Base(pos[0])
 		meta = fileMeta{K: "file", Name: name, Type: mime.TypeByExtension(filepath.Ext(name)), Size: fileSize}
 	} else {
-		if f, ok := e.stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		if isTerminal(e.stdin) {
 			eof := "Ctrl-D on a new line"
 			if runtime.GOOS == "windows" {
 				eof = "Ctrl-Z, then Enter"
@@ -277,6 +339,21 @@ func send(ctx context.Context, args []string, e *env) error {
 	if tok := e.getenv("REPASS_TOKEN"); tok != "" {
 		headers["Authorization"] = "Bearer " + tok
 	}
+	// From here an interrupt cancels ctx, so that the status file and the secret get removed.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Create the status file first: once the secret exists it is too late to fail.
+	var statusFile *os.File
+	if statusPath != nil {
+		if statusFile, err = os.OpenFile(*statusPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err != nil {
+			return fmt.Errorf("can't create the status file: %w", pathless(err))
+		}
+		defer func() {
+			if statusFile != nil { // not completed
+				discard(&tempFile{File: statusFile})
+			}
+		}()
+	}
 	var created struct {
 		ID          string `json:"id"`
 		StatusToken string `json:"status_token"`
@@ -295,23 +372,62 @@ func send(ctx context.Context, args []string, e *env) error {
 	if err != nil {
 		return err
 	}
-	secretPath := base + "/api/secrets/" + url.PathEscape(created.ID)
+	if !validToken(created.ID) || !validToken(created.StatusToken) {
+		return errInvalidResponse
+	}
+	secretPath := base + "/api/secrets/" + created.ID
+	// burn drops a secret that can't be completed now rather than at the sweep,
+	// even after an interrupt.
+	burn := func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		call(ctx, e.client, "DELETE", secretPath, map[string]string{"X-Status-Token": created.StatusToken}, nil, nil)
+	}
 	if file != nil {
+		if !validToken(created.UploadToken) {
+			burn()
+			return errInvalidResponse
+		}
 		if err := upload(ctx, e.client, secretPath, created.UploadToken, ks, file); err != nil {
-			// Drop the half-uploaded secret now rather than at the sweep.
-			call(ctx, e.client, "DELETE", secretPath, map[string]string{"X-Status-Token": created.StatusToken}, nil, nil)
+			burn()
 			return fmt.Errorf("upload: %w", err)
 		}
 	}
 
-	link := base + "/s/" + url.PathEscape(created.ID)
-	if *split {
-		fmt.Fprintf(e.stdout, "%s\n%s\n", link, key)
-	} else {
-		fmt.Fprintf(e.stdout, "%s#%s\n", link, key)
+	status := fmt.Sprintf("%s/status/%s#%s\n", base, created.ID, created.StatusToken)
+	if statusFile != nil {
+		_, err := io.WriteString(statusFile, status)
+		if cerr := closeStatus(statusFile); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			burn()
+			return fmt.Errorf("write the status file: %w; the secret was not shared", pathless(err))
+		}
 	}
-	fmt.Fprintf(e.stderr, "Private status link: %s/status/%s#%s\n", base, url.PathEscape(created.ID), created.StatusToken)
-	return nil
+	if ctx.Err() != nil {
+		burn()
+		return context.Cause(ctx)
+	}
+	statusFile = nil // completed
+	stop()           // nothing is left to clean up, so let an interrupt end a blocked write
+	sep := "#"
+	if *split {
+		sep = "\n"
+	}
+	_, err = fmt.Fprintf(toStdout(e), "%s/s/%s%s%s\n", base, created.ID, sep, key)
+	if statusPath == nil && !*noStatus {
+		fmt.Fprintf(e.stderr, "Private status link: %s", status)
+	}
+	return err
+}
+
+// validToken reports whether s, an id or token from the server, is safe to put
+// in links and headers.
+func validToken(s string) bool {
+	return s != "" && len(s) <= 256 && !strings.ContainsFunc(s, func(c rune) bool {
+		return (c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '-' && c != '_'
+	})
 }
 
 // upload encrypts file and sends it as sequential parts, then completes the upload.
@@ -325,7 +441,7 @@ func upload(ctx context.Context, c *http.Client, secretPath, token string, ks en
 		if err == nil {
 			err = w.Close()
 		}
-		pw.CloseWithError(err)
+		pw.CloseWithError(pathless(err))
 	}()
 	defer pr.Close()
 	auth := map[string]string{"Authorization": "Upload " + token}
@@ -371,7 +487,7 @@ func withRetry(ctx context.Context, send func() error, landed func(error) bool) 
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 		delay *= 2
 	}
@@ -384,10 +500,22 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string {
-	if e.code == "" {
+	if !knownCode(e.code) {
 		return fmt.Sprintf("server returned %d", e.status)
 	}
 	return fmt.Sprintf("server returned %d %s", e.status, e.code)
+}
+
+// knownCode reports whether code is one of the API's error codes; a broken
+// server or proxy could send anything, such as the request's own URL.
+func knownCode(code string) bool {
+	switch code {
+	case "already_answered", "auth_required", "bad_request", "cross_origin", "internal",
+		"invalid_expiry", "invalid_meta", "invalid_token", "invalid_verifier", "not_found",
+		"out_of_order", "rate_limited", "size_mismatch", "too_large", "wrong_key", "wrong_password":
+		return true
+	}
+	return false
 }
 
 // call sends a request; body []byte goes raw, anything else as JSON. A 2xx JSON
@@ -401,7 +529,11 @@ func call(ctx context.Context, c *http.Client, method, u string, headers map[str
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(res.Body).Decode(out)
+	err = json.NewDecoder(res.Body).Decode(out)
+	if err != nil && !errors.Is(err, errStalled) && ctx.Err() == nil {
+		return errInvalidResponse
+	}
+	return err
 }
 
 // do sends a request and returns a 2xx response, or an error. The request is
@@ -445,8 +577,9 @@ func do(ctx context.Context, c *http.Client, method, u string, headers map[strin
 	}
 	res, err := c.Do(req)
 	if err != nil {
+		err = stalled(ctx, err)
 		stop()
-		return nil, stalled(ctx, err)
+		return nil, transportError(err)
 	}
 	timer.Reset(stallTimeout)
 	if res.StatusCode/100 != 2 {
@@ -462,12 +595,35 @@ func do(ctx context.Context, c *http.Client, method, u string, headers map[strin
 	return res, nil
 }
 
-// stalled replaces err with errStalled when the stall timer cancelled ctx.
+// stalled replaces err with the reason ctx was cancelled, if it was: the stall
+// timer or an interrupt.
 func stalled(ctx context.Context, err error) error {
-	if errors.Is(context.Cause(ctx), errStalled) {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, errStalled) {
 		return fmt.Errorf("%w (nothing for %s)", errStalled, stallTimeout)
 	}
+	if cause != nil {
+		return cause
+	}
 	return err
+}
+
+// transportError strips the request URL, which holds the secret's id, from an
+// http.Client error. Errors that may quote the response are replaced.
+func transportError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	var oe *net.OpError
+	var ce *tls.CertificateVerificationError
+	switch {
+	case errors.As(ue.Err, &oe), errors.As(ue.Err, &ce), errors.Is(ue.Err, http.ErrSchemeMismatch):
+		return ue.Err
+	case errors.Is(ue.Err, io.EOF), errors.Is(ue.Err, io.ErrUnexpectedEOF):
+		return errors.New("the server closed the connection")
+	}
+	return errors.New("the request failed: no valid response from the server")
 }
 
 // progressReader restarts the stall timer whenever request body bytes are read.
@@ -508,211 +664,4 @@ func (p *progressBody) Close() error {
 	err := p.ReadCloser.Close()
 	p.stop()
 	return err
-}
-
-func get(ctx context.Context, args []string, e *env) error {
-	fs := newFlags("get", e)
-	keyFlag := fs.String("key", "", "the key, for a link sent without one")
-	fs.Bool("password", false, "prompt for the password (also done when the key requires one)")
-	output := fs.String("o", "", "write to PATH (- for stdout) instead of the default")
-	pos, err := parseArgs(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return errors.New("get takes one link")
-	}
-	notSecret := fmt.Errorf("%q is not a secret link", pos[0])
-	link, err := url.Parse(pos[0])
-	if err != nil {
-		return notSecret
-	}
-	id, isSecret := strings.CutPrefix(link.EscapedPath(), "/s/")
-	if link.Host == "" || !isSecret || id == "" || strings.Contains(id, "/") {
-		return notSecret
-	}
-	keyString := *keyFlag
-	if keyString == "" {
-		keyString = link.Fragment
-	}
-	if keyString == "" {
-		return errors.New("this link has no key: give it with --key")
-	}
-	key, err := envelope.ParseKey(strings.TrimSpace(keyString))
-	if err != nil {
-		return errors.New("the key isn't valid; check that you copied all of it")
-	}
-	var password string
-	if key.Password {
-		if password, err = e.prompt("Password: "); err != nil {
-			return err
-		}
-		if password == "" {
-			return errors.New("this secret needs a password")
-		}
-	}
-	ks, err := key.Derive([]byte(password))
-	if err != nil {
-		return err
-	}
-
-	secretPath := link.Scheme + "://" + link.Host + "/api/secrets/" + id
-	var opened struct {
-		Meta          string `json:"meta"`
-		DownloadToken string `json:"download_token"`
-	}
-	err = call(ctx, e.client, "POST", secretPath+"/open", nil, map[string]string{
-		"key_verifier": b64.EncodeToString(ks.KeyVerifier[:]),
-		"verifier":     b64.EncodeToString(ks.Verifier[:]),
-	}, &opened)
-	var ae *apiError
-	if errors.As(err, &ae) {
-		switch ae.code {
-		case "not_found":
-			return errors.New("secret not found: it doesn't exist, was already opened, or has expired")
-		case "wrong_key":
-			return errors.New("wrong key: it doesn't match this secret")
-		case "wrong_password":
-			return errors.New("wrong password; the secret was not opened (10 wrong passwords delete it)")
-		}
-	}
-	if err != nil {
-		return err
-	}
-	sealed, err := b64.DecodeString(opened.Meta)
-	var plain []byte
-	if err == nil {
-		plain, err = ks.OpenMeta(sealed)
-	}
-	var meta struct {
-		K    string  `json:"k"`
-		Text *string `json:"text"`
-		fileMeta
-	}
-	if err == nil {
-		err = json.Unmarshal(plain, &meta)
-	}
-	if err != nil {
-		return errors.New("the secret was opened but couldn't be decrypted, so it may now be deleted")
-	}
-
-	switch {
-	case meta.K == "text" && meta.Text != nil:
-		text := *meta.Text
-		if (*output == "" || *output == "-") && isTerminal(e.stdout) {
-			text = printable(text) // piped or saved output stays byte-exact
-		}
-		return writeOut(*output, e.stdout, strings.NewReader(text))
-	case meta.K == "file" && opened.DownloadToken != "":
-		if meta.Note != "" {
-			fmt.Fprintf(e.stderr, "Note: %s\n", printable(meta.Note))
-		}
-		res, err := do(ctx, e.client, "GET", secretPath+"/file", map[string]string{"Authorization": "Download " + opened.DownloadToken}, nil)
-		if err != nil {
-			return err
-		}
-		defer res.Body.Close()
-		r, err := ks.NewReader(res.Body)
-		if err != nil {
-			return fmt.Errorf("decrypt: %w", err)
-		}
-		dest := *output
-		if dest == "" {
-			if dest = safeName(meta.Name); dest == "" {
-				return fmt.Errorf("the file name %q isn't safe to use: give a path with -o", meta.Name)
-			}
-			if _, err := os.Lstat(dest); err == nil {
-				return fmt.Errorf("%s already exists: give another path with -o", dest)
-			}
-		}
-		if err := writeOut(dest, e.stdout, r); err != nil {
-			return err
-		}
-		if dest != "-" {
-			fmt.Fprintf(e.stderr, "Saved %s\n", dest)
-		}
-		return nil
-	}
-	return errors.New("the secret was opened but its contents aren't understood by this version")
-}
-
-// safeName returns name if it is a plain, visible file name that is safe to
-// create on any OS, else "". The sender chooses it, so it must not be a path,
-// a dotfile (.npmrc, .envrc), a Windows device or stream name, or contain
-// control or formatting characters (terminal escapes, bidi overrides).
-func safeName(name string) string {
-	if name == "" || name[0] == '.' || strings.ContainsAny(name, `/\:<>"|?*`) ||
-		strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
-		return ""
-	}
-	for _, c := range name {
-		if !unicode.IsPrint(c) && c != ' ' {
-			return ""
-		}
-	}
-	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
-	switch base {
-	case "CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		return ""
-	}
-	return name
-}
-
-// printable escapes control and formatting characters other than newline and
-// tab, so sender-chosen text can't drive the terminal (escape sequences, bidi
-// overrides).
-func printable(s string) string {
-	var b strings.Builder
-	for _, c := range s {
-		if unicode.IsPrint(c) || c == '\n' || c == '\t' {
-			b.WriteRune(c)
-		} else {
-			q := strconv.QuoteRune(c)
-			b.WriteString(q[1 : len(q)-1])
-		}
-	}
-	return b.String()
-}
-
-// isTerminal reports whether w is a terminal.
-func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	return ok && term.IsTerminal(int(f.Fd()))
-}
-
-// writeOut copies r to stdout (dest "" or "-") or to the file dest. A file is
-// written to a temp file and renamed into place only after r reaches EOF, so
-// a failed decryption leaves nothing behind (R8.6).
-func writeOut(dest string, stdout io.Writer, r io.Reader) error {
-	if dest == "" || dest == "-" {
-		_, err := io.Copy(stdout, r)
-		return copyErr(err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".repass-*")
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(tmp, r)
-	err = copyErr(err)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), dest)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
-}
-
-// copyErr labels a failed decrypting copy, except a stall, which is the
-// server's fault rather than the data's.
-func copyErr(err error) error {
-	if err == nil || errors.Is(err, errStalled) {
-		return err
-	}
-	return fmt.Errorf("decrypt: %w", err)
 }
