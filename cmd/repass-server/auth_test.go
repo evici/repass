@@ -442,7 +442,7 @@ func TestRequireAuthWithoutDomainsWarns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := len(warnings(cfg)) > 0; got != c.warn {
+		if got := strings.Contains(strings.Join(warnings(cfg), "\n"), "lets every account"); got != c.warn {
 			t.Errorf("%v: warning %v, want %v", c.flags, warnings(cfg), c.warn)
 		}
 	}

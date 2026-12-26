@@ -505,6 +505,12 @@ func TestStatusOfStalledUpload(t *testing.T) {
 
 // Files left by versions before migration 007 are deleted, except those in use.
 func TestMigrationSchedulesOldFiles(t *testing.T) {
+	for _, version := range []int{5, 6} {
+		t.Run(fmt.Sprintf("from %03d", version), func(t *testing.T) { testMigrationFrom(t, version) })
+	}
+}
+
+func testMigrationFrom(t *testing.T, version int) {
 	dir := filepath.Join(t.TempDir(), "data")
 	if err := os.MkdirAll(filepath.Join(dir, "files"), 0o700); err != nil {
 		t.Fatal(err)
@@ -514,7 +520,7 @@ func TestMigrationSchedulesOldFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	names := []string{"001_init", "002_burn_reason", "003_requests", "004_sessions", "005_request_notify", "006_due_secrets_indexes"}
+	names := []string{"001_init", "002_burn_reason", "003_requests", "004_sessions", "005_request_notify", "006_due_secrets_indexes"}[:version]
 	for _, n := range names {
 		body, err := migrations.ReadFile("migrations/" + n + ".sql")
 		if err != nil {
@@ -551,6 +557,31 @@ func TestMigrationSchedulesOldFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	// Overdue since the last token's end where that is known, else since the upgrade.
+	rows, err := s.db.Query(`SELECT id, eligible_at FROM file_cleanups`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eligible := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var ms int64
+		if err := rows.Scan(&id, &ms); err != nil {
+			t.Fatal(err)
+		}
+		eligible[id] = ms
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(eligible) != 4 || eligible["live"] != ms(t0.Add(10*time.Minute)) {
+		t.Fatalf("eligible = %v", eligible)
+	}
+	for _, id := range []string{"spent", "burned", "expired"} {
+		if age := time.Since(time.UnixMilli(eligible[id])); age < 0 || age > time.Minute {
+			t.Errorf("%s is overdue for %v right after the upgrade", id, age)
+		}
+	}
 	mustSweep(t, s, t0.Add(9*time.Minute))
 	wantFiles(t, dir, "live", "available", "pending")
 	mustSweep(t, s, t0.Add(10*time.Minute))

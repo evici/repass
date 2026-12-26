@@ -34,7 +34,7 @@ type mailItem struct {
 // restart, dropped when full); a failed send is retried 3 times with backoff.
 type Mailer struct {
 	cfg     MailConfig
-	queue   chan mailItem
+	queue   *queue[mailItem]
 	backoff []time.Duration
 	sleep   func(ctx context.Context, d time.Duration) bool
 	timeout time.Duration // for one whole SMTP conversation
@@ -43,18 +43,19 @@ type Mailer struct {
 func NewMailer(cfg MailConfig) *Mailer {
 	return &Mailer{
 		cfg:     cfg,
-		queue:   make(chan mailItem, queueSize),
+		queue:   newQueue[mailItem](),
 		backoff: []time.Duration{time.Second, 10 * time.Second, time.Minute},
 		sleep:   sleep,
 		timeout: 30 * time.Second,
 	}
 }
 
+// Stats returns the delivery counts and the age of the oldest pending mail.
+func (m *Mailer) Stats() Stats { return m.queue.snapshot() }
+
 // Notify queues a notification about e for to without blocking.
 func (m *Mailer) Notify(to string, e events.Event) {
-	select {
-	case m.queue <- mailItem{to, e}:
-	default:
+	if !m.queue.add(mailItem{to, e}) {
 		log.Printf("email: queue full, dropped a %s notification", e.Event)
 	}
 }
@@ -65,7 +66,7 @@ func (m *Mailer) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case it := <-m.queue:
+		case it := <-m.queue.items:
 			m.deliver(ctx, it)
 		}
 	}
@@ -74,26 +75,32 @@ func (m *Mailer) Run(ctx context.Context) {
 func (m *Mailer) deliver(ctx context.Context, it mailItem) {
 	to, err := mail.ParseAddress(it.to)
 	if err != nil {
-		log.Printf("email: recipient address: %v", err)
+		m.queue.failed()
+		log.Printf("email: dropped a %s notification: bad recipient address", it.e.Event)
 		return
 	}
 	msg, err := m.message(to, it.e)
 	if err != nil {
-		log.Printf("email: %v", err)
+		m.queue.failed()
+		log.Printf("email: could not write a %s notification", it.e.Event)
 		return
 	}
 	for i := 0; ; i++ {
 		err := m.send(to.Address, msg)
 		if err == nil {
+			m.queue.sent()
 			return
 		}
 		if i == len(m.backoff) {
-			log.Printf("email: giving up on a %s notification after %d attempts: %v", it.e.Event, i+1, err)
+			m.queue.failed()
+			log.Printf("email: giving up on a %s notification after %d attempts: %s", it.e.Event, i+1, reason(err))
 			return
 		}
 		if !m.sleep(ctx, m.backoff[i]) {
+			m.queue.abandoned()
 			return
 		}
+		m.queue.retried()
 	}
 }
 
@@ -128,6 +135,10 @@ func (m *Mailer) message(to *mail.Address, e events.Event) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
+// errAuth marks an attempt that ended at SMTP authentication, e.g. because
+// the relay offers none or the connection has no TLS.
+var errAuth = errors.New("SMTP authentication")
+
 // send makes one SMTP attempt. It upgrades with STARTTLS when the server
 // offers it and authenticates when a username is set.
 func (m *Mailer) send(to string, msg []byte) error {
@@ -150,10 +161,10 @@ func (m *Mailer) send(to string, msg []byte) error {
 	}
 	if m.cfg.Username != "" {
 		if ok, _ := c.Extension("AUTH"); !ok {
-			return errors.New("server does not support AUTH")
+			return errAuth
 		}
 		if err := c.Auth(smtp.PlainAuth("", m.cfg.Username, m.cfg.Password, m.cfg.Host)); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errAuth, err)
 		}
 	}
 	from, _ := mail.ParseAddress(m.cfg.From)

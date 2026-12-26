@@ -41,7 +41,7 @@ func TestStaleSweepSparesReplacement(t *testing.T) {
 			t.Fatalf("expired the replacement: %+v, %v", ended, err)
 		}
 		// Even with a leftover queue row, files in use stay.
-		if _, err := s.db.Exec(`INSERT OR REPLACE INTO file_cleanups VALUES (?, 0)`, r.ID); err != nil {
+		if _, err := s.db.Exec(`INSERT OR REPLACE INTO file_cleanups VALUES (?, 0, 0)`, r.ID); err != nil {
 			t.Fatal(err)
 		}
 		if errs, err := s.cleanUp(ctx, []string{r.ID}, now); err != nil || len(errs) != 0 {
@@ -104,7 +104,7 @@ func TestStuckCleanupsDoNotStarveOthers(t *testing.T) {
 	for i := range stuck {
 		id := fmt.Sprintf("stuck-%d", i)
 		block(t, dir, id)
-		if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES (?, 0)`, id); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES (?, 0, 0)`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -136,7 +136,7 @@ func TestStuckCleanupsDoNotStarveOthers(t *testing.T) {
 func fillCleanups(tb testing.TB, s *SQLite, n int) {
 	tb.Helper()
 	if _, err := s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-		INSERT INTO file_cleanups SELECT printf('%022d', i), 0 FROM n`, n); err != nil {
+		INSERT INTO file_cleanups SELECT printf('%022d', i), 0, 0 FROM n`, n); err != nil {
 		tb.Fatal(err)
 	}
 }
@@ -189,7 +189,7 @@ func TestStuckBudgetDoesNotStarveExpiry(t *testing.T) {
 	for i := range s.maxCleanups {
 		id := fmt.Sprintf("stuck-%d", i)
 		block(t, dir, id)
-		if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES (?, 0)`, id); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES (?, 0, 0)`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -215,12 +215,12 @@ func TestCleanUpFinishesMixedBacklog(t *testing.T) {
 	for i := range stuck {
 		id := fmt.Sprintf("stuck-%d", i)
 		block(t, dir, id)
-		if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES (?, 0)`, id); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES (?, 0, 0)`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
 	defer s.lockUpload("locked")()
-	if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES ('locked', 0)`); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO file_cleanups VALUES ('locked', 0, 0)`); err != nil {
 		t.Fatal(err)
 	}
 	now := t0.Add(time.Minute)

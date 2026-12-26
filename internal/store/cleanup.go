@@ -30,10 +30,13 @@ const (
 
 const dueCleanups = `SELECT id FROM file_cleanups WHERE due_at <= ? ORDER BY due_at LIMIT ?`
 
+const oldestCleanup = `SELECT MIN(eligible_at) FROM file_cleanups`
+
 // scheduleCleanup makes id's files due for deletion at the given time.
+// Scheduled again, a cleanup stays eligible since the earlier time.
 func scheduleCleanup(ctx context.Context, tx *sql.Tx, id string, at time.Time) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO file_cleanups (id, due_at) VALUES (?, ?)
-		ON CONFLICT (id) DO UPDATE SET due_at = excluded.due_at`, id, ms(at))
+	_, err := tx.ExecContext(ctx, `INSERT INTO file_cleanups (id, due_at, eligible_at) VALUES (?1, ?2, ?2)
+		ON CONFLICT (id) DO UPDATE SET due_at = excluded.due_at, eligible_at = MIN(eligible_at, excluded.eligible_at)`, id, ms(at))
 	return err
 }
 
@@ -187,6 +190,18 @@ func (s *SQLite) CleanUp(ctx context.Context, now time.Time) (more bool, err err
 		err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM file_cleanups WHERE due_at <= ?)`, ms(now)).Scan(&more)
 	}
 	return more, errors.Join(joinFileErrors(fileErrs), err)
+}
+
+// OldestCleanup returns how long ago the files waiting longest should first
+// have been deleted, however often that has been tried; 0 if none are overdue.
+// It reads one index entry, but waits for the database's one connection, so
+// ctx should have a deadline.
+func (s *SQLite) OldestCleanup(ctx context.Context, now time.Time) (time.Duration, error) {
+	var eligible sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, oldestCleanup).Scan(&eligible); err != nil || !eligible.Valid {
+		return 0, err
+	}
+	return max(now.Sub(time.UnixMilli(eligible.Int64)), 0), nil
 }
 
 // joinFileErrors joins a sweep's file errors, counting those past maxFileErrors.

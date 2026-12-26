@@ -224,15 +224,6 @@ func (v prefixes) Set(s string) error {
 	return nil
 }
 
-// warnings lists settings that are valid but probably not what the operator meant.
-func warnings(cfg config) []string {
-	var w []string
-	if cfg.api.RequireAuth && cfg.auth.Issuer != "" && len(cfg.auth.AllowedDomains) == 0 {
-		w = append(w, "require-auth without oidc-allowed-domains lets every account at the identity provider create secrets")
-	}
-	return w
-}
-
 // minTokenLen is the shortest API token secret accepted: wrong tokens aren't
 // rate-limited, so a secret must be too long to guess.
 const minTokenLen = 32
@@ -361,12 +352,15 @@ func serveMetrics(addr string, m *server.Metrics) {
 }
 
 // startMailer starts the notification mailer when an SMTP relay is set and
-// hands it to the API; it runs until ctx is done.
+// hands it to the API and metrics; it runs until ctx is done.
 func startMailer(ctx context.Context, cfg *config) {
 	if cfg.mail.Host == "" {
 		return
 	}
 	m := notify.NewMailer(cfg.mail)
+	if cfg.server.Metrics != nil {
+		cfg.server.Metrics.AddQueue("email", m.Stats)
+	}
 	go m.Run(ctx)
 	cfg.api.Notify = m.Notify
 }
@@ -409,7 +403,7 @@ func sweepOn(ctx context.Context, st sweeper, ticks <-chan time.Time, emit func(
 			}
 			var err error
 			if more, err = st.CleanUp(ctx, now); err != nil {
-				log.Printf("sweep: %v", err)
+				log.Printf("cleanup: %s", sweepReason(err))
 			}
 		}
 	}
@@ -419,7 +413,7 @@ func sweepOn(ctx context.Context, st sweeper, ticks <-chan time.Time, emit func(
 func sweep(ctx context.Context, st sweeper, now time.Time, emit func(events.Event)) {
 	expired, err := st.Sweep(ctx, now)
 	if err != nil {
-		log.Printf("sweep: %v", err)
+		log.Printf("sweep: %s", sweepReason(err))
 	}
 	for _, x := range expired {
 		e := events.Event{TS: now, Event: events.SecretExpired, IDHash: events.IDHash(x.ID),
@@ -444,6 +438,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	log.Print("policy: ", policy(cfg))
 	for _, w := range warnings(cfg) {
 		log.Print("warning: ", w)
 	}
@@ -463,24 +458,32 @@ func main() {
 	}
 	logged := events.Audit(audit)
 	var counted func(events.Event)
+	var sw sweeper = st
 	if cfg.metricsAddr != "" {
 		m := server.NewMetrics()
+		m.CleanupAge = func(ctx context.Context) (time.Duration, error) { return st.OldestCleanup(ctx, time.Now()) }
 		cfg.server.Metrics = m
 		counted = m.Emit
-		go serveMetrics(cfg.metricsAddr, m)
+		sw = countedSweeper{st, m.CleanupFailed}
 	}
 	if cfg.webhookURL != "" {
 		wh := notify.NewWebhook(cfg.webhookURL, cfg.webhookSecret)
+		if cfg.server.Metrics != nil {
+			cfg.server.Metrics.AddQueue("webhook", wh.Stats)
+		}
 		go wh.Run(bg)
 		logged = events.Fanout(logged, wh.Emit)
 	}
 	emit := newEmitter(time.Now, logged, counted)
 	startMailer(bg, &cfg)
+	if cfg.server.Metrics != nil { // complete now
+		go serveMetrics(cfg.metricsAddr, cfg.server.Metrics)
+	}
 	handler, err := newHandler(cfg, st, assets, time.Now, emit)
 	if err != nil {
 		log.Fatal(err)
 	}
-	go sweepEvery(bg, st, time.Minute, emit)
+	go sweepEvery(bg, sw, time.Minute, emit)
 	srv, err := newServer(cfg, handler)
 	if err != nil {
 		log.Fatal(err)
