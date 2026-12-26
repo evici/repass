@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -857,6 +858,47 @@ func TestInvalidCreateResponse(t *testing.T) {
 				t.Fatalf("%d burns, want %d", n, tc.burns)
 			}
 		})
+	}
+}
+
+// Storing a part and completing an upload answer 204. Any other 2xx, such as a
+// proxy's HTML page, is no proof of either: no retry, no link, and a burn.
+func TestUploadNeedsNoContent(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "f.bin")
+	writeRandom(t, file, 10)
+	for _, step := range []struct{ method, suffix string }{{"PUT", "/file/0"}, {"POST", "/file/complete"}} {
+		for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusAccepted} {
+			t.Run(fmt.Sprintf("%s %d", step.suffix, status), func(t *testing.T) {
+				rc := &recorder{}
+				rc.fake = func(_ int, w http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+					if r.Method != step.method || !strings.HasSuffix(r.URL.Path, step.suffix) {
+						return false
+					}
+					w.Header().Set("Content-Type", "text/html")
+					w.WriteHeader(status)
+					io.WriteString(w, "<html>"+marker+"</html>")
+					return true
+				}
+				srv := newServer(t, rc.wrap)
+				r := cli(t, srv, "", nil, nil, "send", file)
+				fails(t, r, "invalid response")
+				if r.stdout != "" || strings.Contains(r.stderr, marker) {
+					t.Fatal("printed a link or the response body")
+				}
+				tries, burns := 0, 0
+				for _, line := range rc.seen {
+					if strings.HasPrefix(line, step.method+" ") && strings.HasSuffix(line, step.suffix) {
+						tries++
+					}
+					if strings.HasPrefix(line, "DELETE ") {
+						burns++
+					}
+				}
+				if tries != 1 || burns != 1 {
+					t.Fatalf("%d tries and %d burns, want 1 each", tries, burns)
+				}
+			})
+		}
 	}
 }
 

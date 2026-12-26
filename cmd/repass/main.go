@@ -31,6 +31,7 @@ import (
 
 	"golang.org/x/term"
 
+	"repass/internal/api/limits"
 	"repass/internal/envelope"
 )
 
@@ -51,9 +52,6 @@ Environment:
   REPASS_URL    server for send, e.g. https://repass.example.com
   REPASS_TOKEN  API token, sent as a bearer token when creating
 `
-
-// maxPart is the largest upload part the server accepts: 64 sealed chunks plus the stream header.
-const maxPart = 64*(envelope.ChunkSize+16) + 8
 
 const retries = 3 // per request, after the first attempt
 
@@ -448,7 +446,7 @@ func upload(ctx context.Context, c *http.Client, secretPath, token string, ks en
 	for part := 0; ; part++ {
 		// A fresh buffer per part: after an error response the transport may
 		// still be reading the previous part's body.
-		buf := make([]byte, maxPart)
+		buf := make([]byte, limits.MaxPartBytes())
 		n, err := io.ReadFull(pr, buf)
 		if err == io.EOF {
 			break // the stream always ends with a final chunk, so part 0 is never empty
@@ -470,7 +468,7 @@ func upload(ctx context.Context, c *http.Client, secretPath, token string, ks en
 	return withRetry(ctx, func() error { return call(ctx, c, "POST", secretPath+"/file/complete", auth, nil, nil) }, nil)
 }
 
-// withRetry retries network errors and 5xx responses. landed tells whether a
+// withRetry retries network errors and 5xx responses, not invalid ones. landed tells whether a
 // retry's error means an earlier attempt succeeded.
 func withRetry(ctx context.Context, send func() error, landed func(error) bool) error {
 	delay := retryDelay
@@ -481,7 +479,7 @@ func withRetry(ctx context.Context, send func() error, landed func(error) bool) 
 		}
 		var ae *apiError
 		transient := !errors.As(err, &ae) || ae.status >= 500
-		if !transient || attempt >= retries || ctx.Err() != nil {
+		if !transient || errors.Is(err, errInvalidResponse) || attempt >= retries || ctx.Err() != nil {
 			return err
 		}
 		select {
@@ -519,7 +517,7 @@ func knownCode(code string) bool {
 }
 
 // call sends a request; body []byte goes raw, anything else as JSON. A 2xx JSON
-// response is decoded into out when it is non-nil.
+// response is decoded into out when it is non-nil; otherwise only a 204 is valid.
 func call(ctx context.Context, c *http.Client, method, u string, headers map[string]string, body, out any) error {
 	res, err := do(ctx, c, method, u, headers, body)
 	if err != nil {
@@ -527,6 +525,9 @@ func call(ctx context.Context, c *http.Client, method, u string, headers map[str
 	}
 	defer res.Body.Close()
 	if out == nil {
+		if res.StatusCode != http.StatusNoContent {
+			return errInvalidResponse
+		}
 		return nil
 	}
 	err = json.NewDecoder(res.Body).Decode(out)
