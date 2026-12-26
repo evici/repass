@@ -52,6 +52,11 @@ const calls: [string, () => Promise<unknown>, object][] = [
     ['config', () => api.getConfig(), config],
     ['create text', () => api.createSecret(secretReq), { id: 'i', status_token: 's' }],
     ['create file', fileSecret, { id: 'i', status_token: 's', upload_token: 'u' }],
+    [
+        'create with its expiry',
+        () => api.createSecret(secretReq),
+        { id: 'i', status_token: 's', expires_at: time },
+    ],
     ['open text', () => api.openSecret('id', verifiers), { meta: 'm', one_time: true }],
     [
         'open file',
@@ -132,6 +137,20 @@ describe('success responses', () => {
         ],
         ['an error sent as success', () => api.respond('id', answerReq), { error: 'internal' }],
         ['an error among valid fields', () => api.getConfig(), { ...config, error: 'internal' }],
+        ...['soon', '', 1798279200, null].flatMap(
+            (expires_at): [string, () => Promise<unknown>, object][] => [
+                [
+                    `a secret expiring at ${JSON.stringify(expires_at)}`,
+                    () => api.createSecret(secretReq),
+                    { id: 'i', status_token: 's', expires_at },
+                ],
+                [
+                    `a request expiring at ${JSON.stringify(expires_at)}`,
+                    () => api.createRequest({ expires_in: 3600, respond_proof: 'p' }),
+                    { id: 'i', manage_token: 'm', expires_at },
+                ],
+            ],
+        ),
         ['no manage token', () => api.createRequest({ expires_in: 1, respond_proof: 'p' }), {}],
     ])('rejects %s', async (_, call, body) => {
         replyJSON(body);

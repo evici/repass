@@ -270,10 +270,11 @@ export const logout = () => callVoid('POST', '/auth/logout');
 
 export const createSecret = (req: CreateSecretRequest) =>
     call(
-        object<{ id: string; status_token: string; upload_token?: string }>({
+        object<{ id: string; status_token: string; upload_token?: string; expires_at?: string }>({
             id: isText,
             status_token: isText,
             upload_token: uploadTokenFor(req.file_size),
+            expires_at: optional(isTime), // older servers don't send it
         }),
         'POST',
         '/api/secrets',
@@ -327,7 +328,11 @@ export const createRequest = (req: {
     notify?: boolean;
 }) =>
     call(
-        object<{ id: string; manage_token: string }>({ id: isText, manage_token: isText }),
+        object<{ id: string; manage_token: string; expires_at?: string }>({
+            id: isText,
+            manage_token: isText,
+            expires_at: optional(isTime), // older servers don't send it
+        }),
         'POST',
         '/api/requests',
         req,

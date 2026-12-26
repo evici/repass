@@ -2,6 +2,8 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api';
 import { CopyField } from '@/components/CopyField';
+import { ErrorAlert } from '@/components/LoadError';
+import { ResultTitle } from '@/components/ResultTitle';
 import { SecretInput } from '@/components/SecretInput';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -19,6 +21,9 @@ import { Progress } from '@/components/ui/progress';
 import { EnvelopeError, type Key, parseKey } from '@/crypto/envelope';
 import { errorKey } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
+import { useIgnoreHeldEnter } from '@/lib/submitOnCtrlEnter';
+import { useFormError } from '@/lib/useFormError';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 import {
     downloadSecretFile,
     type Revealed,
@@ -51,9 +56,11 @@ export function Reveal({ id }: { id: string }) {
     );
     const [password, setPassword] = useState('');
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+    const { error, fail, clear, describe } = useFormError();
     const [gone, setGone] = useState<'' | 'gone' | 'undecryptable'>('');
     const [revealed, setRevealed] = useState<Revealed | null>(null);
+    useKeepFocus(busy);
+    const onKeyDown = useIgnoreHeldEnter();
 
     if (fragmentKey === 'bad')
         return <Message title={t('reveal.goneTitle')} body={t('reveal.badLink')} />;
@@ -70,7 +77,7 @@ export function Reveal({ id }: { id: string }) {
         return (
             <Card>
                 <CardHeader>
-                    <CardTitle>{t('reveal.revealedTitle')}</CardTitle>
+                    <ResultTitle>{t('reveal.revealedTitle')}</ResultTitle>
                     {revealed.oneTime && (
                         <CardDescription>{t('reveal.revealedOneTime')}</CardDescription>
                     )}
@@ -85,15 +92,15 @@ export function Reveal({ id }: { id: string }) {
     const submit = async (e: FormEvent) => {
         e.preventDefault();
         if (busy) return;
-        setError('');
+        clear();
         let key: Key;
         try {
             key = fragmentKey ?? parseKey(keyText.trim());
         } catch {
-            return setError(t('reveal.badKey'));
+            return fail(t('reveal.badKey'), 'key');
         }
         if (key.password && password === '') {
-            if (needPassword) setError(t('reveal.passwordRequired'));
+            if (needPassword) fail(t('reveal.passwordRequired'), 'password');
             setNeedPassword(true);
             return;
         }
@@ -110,16 +117,18 @@ export function Reveal({ id }: { id: string }) {
                 (err instanceof ApiError && err.code === 'invalid_response')
             )
                 return setGone('undecryptable');
-            if (err instanceof ApiError && err.code === 'wrong_key' && !split)
-                return setError(t('reveal.linkKeyWrong'));
-            setError(t(errorKey(err)));
+            const code = err instanceof ApiError ? err.code : '';
+            if (code === 'wrong_key' && !split) return fail(t('reveal.linkKeyWrong'));
+            const field =
+                code === 'wrong_key' ? 'key' : code === 'wrong_password' ? 'password' : undefined;
+            fail(t(errorKey(err)), field);
         } finally {
             setBusy(false);
         }
     };
 
     return (
-        <form onSubmit={submit} noValidate>
+        <form onSubmit={submit} onKeyDown={onKeyDown} noValidate>
             <fieldset disabled={busy} className="contents">
                 <Card>
                     <CardHeader>
@@ -139,6 +148,7 @@ export function Reveal({ id }: { id: string }) {
                                     className="font-mono"
                                     autoComplete="off"
                                     spellCheck={false}
+                                    {...describe('key')}
                                 />
                             </div>
                         )}
@@ -150,14 +160,11 @@ export function Reveal({ id }: { id: string }) {
                                     autoFocus
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
+                                    {...describe('password')}
                                 />
                             </div>
                         )}
-                        {error && (
-                            <Alert variant="destructive">
-                                <AlertDescription>{error}</AlertDescription>
-                            </Alert>
-                        )}
+                        {error && <ErrorAlert {...error} />}
                     </CardContent>
                     <CardFooter className="justify-end">
                         <Button type="submit" disabled={busy}>
@@ -188,6 +195,7 @@ export function FileCard({ file, description }: { file: RevealedFile; descriptio
     const [progress, setProgress] = useState<number | null>(null);
     const [url, setUrl] = useState('');
     const [error, setError] = useState('');
+    useKeepFocus(progress !== null);
 
     useEffect(() => () => URL.revokeObjectURL(url), [url]);
 
@@ -220,7 +228,7 @@ export function FileCard({ file, description }: { file: RevealedFile; descriptio
     return (
         <Card>
             <CardHeader>
-                <CardTitle>{t('reveal.fileTitle')}</CardTitle>
+                <ResultTitle>{t('reveal.fileTitle')}</ResultTitle>
                 <CardDescription>
                     {description ??
                         (file.oneTime ? t('reveal.fileOneTime') : t('reveal.fileReusable'))}
@@ -251,11 +259,7 @@ export function FileCard({ file, description }: { file: RevealedFile; descriptio
                         </p>
                     </div>
                 )}
-                {error && (
-                    <Alert variant="destructive">
-                        <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                )}
+                {error && <ErrorAlert message={error} />}
             </CardContent>
             <CardFooter>
                 <Button onClick={save} disabled={progress !== null}>

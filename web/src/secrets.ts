@@ -16,6 +16,7 @@ import {
     toB64,
 } from './crypto/envelope';
 import type { FileJob, FileMessage } from './crypto/worker';
+import { type Expiry, expiryOf } from './lib/expiry';
 
 type FileMeta = { k: 'file'; name: string; type: string; size: number; note?: string };
 type Meta = { k: 'text'; text: string } | FileMeta;
@@ -72,6 +73,7 @@ export interface CreatedSecret {
     id: string;
     key: string; // key string for the URL fragment
     statusToken: string;
+    expiry: Expiry;
 }
 
 /**
@@ -94,6 +96,7 @@ export async function createSecret(input: {
     const meta = await sealMeta(ks, encodeMeta(buildMeta(input.text, input.file)));
     const fileSize = input.file && streamSize(input.file.size);
     await input.notify?.(); // last: the account may change during the steps above
+    const sentAt = Date.now();
     const res = await api.createSecret({
         expires_in: input.expiresIn,
         one_time: input.oneTime,
@@ -118,7 +121,12 @@ export async function createSecret(input: {
             throw err;
         }
     }
-    return { id: res.id, key: keyToString(key), statusToken: res.status_token };
+    return {
+        id: res.id,
+        key: keyToString(key),
+        statusToken: res.status_token,
+        expiry: expiryOf(res.expires_at, sentAt, input.expiresIn),
+    };
 }
 
 export interface RevealedFile {

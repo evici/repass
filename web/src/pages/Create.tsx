@@ -1,9 +1,8 @@
-import { type FormEvent, type KeyboardEvent, useState } from 'react';
+import { type FormEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api';
 import { LoginRequired } from '@/auth/LoginRequired';
-import { LoadError } from '@/components/LoadError';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { ErrorAlert, LoadError } from '@/components/LoadError';
 import { Button } from '@/components/ui/button';
 import {
     Card,
@@ -24,6 +23,9 @@ import { Progress } from '@/components/ui/progress';
 import { AccountChangedError, loadConfig, useConfig, useNotifyChoice } from '@/config';
 import { errorKey } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
+import { useSubmitOnCtrlEnter } from '@/lib/submitOnCtrlEnter';
+import { useFormError } from '@/lib/useFormError';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 import { type CreatedSecret, createSecret, metaFits } from '@/secrets';
 import { Created } from './Created';
 
@@ -45,13 +47,14 @@ export function Create() {
     const [split, setSplit] = useState(false);
     const { offered, notify, setNotify, withNotify } = useNotifyChoice(config?.auth);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+    const { error, fail, clear, clearAboutFile, describe } = useFormError();
     const [created, setCreated] = useState<{
         secret: CreatedSecret;
         split: boolean;
         oneTime: boolean;
-        expiresAt: number;
     } | null>(null);
+    useKeepFocus(busy);
+    const onKeyDown = useSubmitOnCtrlEnter();
 
     if (created) {
         return (
@@ -85,28 +88,31 @@ export function Create() {
     const submit = async (e: FormEvent) => {
         e.preventDefault();
         if (busy) return;
-        setError('');
-        if (text === '' && !file) return setError(t('create.empty'));
+        clear();
+        if (text === '' && !file) return fail(t('create.empty'), 'secret', true);
         if (file && file.size > config.max_file_bytes) {
-            return setError(
+            return fail(
                 t('create.fileTooLarge', {
                     max: formatBytes(config.max_file_bytes, i18n.language),
                 }),
+                'remove-file',
+                true,
             );
         }
         if (!metaFits(text, file, config.max_text_bytes))
-            return setError(t(file ? 'create.noteTooLong' : 'create.tooLong'));
+            return fail(t(file ? 'create.noteTooLong' : 'create.tooLong'), 'secret', !!file);
         const expiresIn =
             expiry === 'custom' ? Math.round(Number(customAmount) * customUnit) : Number(expiry);
         if (
             expiry === 'custom' &&
             !(expiresIn >= config.min_expiry && expiresIn <= config.max_expiry)
         ) {
-            return setError(
+            return fail(
                 t('create.customRange', {
                     min: fmt(config.min_expiry),
                     max: fmt(config.max_expiry),
                 }),
+                'custom-amount',
             );
         }
         setBusy(true);
@@ -122,22 +128,24 @@ export function Create() {
                     onProgress: setProgress,
                 }),
             );
-            setCreated({ secret, split, oneTime, expiresAt: Date.now() + expiresIn * 1000 });
+            setCreated({ secret, split, oneTime });
         } catch (err) {
             const code = err instanceof ApiError ? err.code : '';
             if (code === 'auth_required') loadConfig(); // the login has ended
             if (err instanceof AccountChangedError) {
-                setError(t('errors.account_changed'));
+                fail(t('errors.account_changed'));
             } else if (file && code === 'not_found') {
-                setError(t('create.uploadExpired'));
+                fail(t('create.uploadExpired'), undefined, true);
             } else if (file && code === 'too_large') {
-                setError(
+                fail(
                     t('create.fileTooLarge', {
                         max: formatBytes(config.max_file_bytes, i18n.language),
                     }),
+                    'remove-file',
+                    true,
                 );
             } else {
-                setError(t(errorKey(err)));
+                fail(t(errorKey(err)));
             }
         } finally {
             setBusy(false);
@@ -145,15 +153,8 @@ export function Create() {
         }
     };
 
-    const submitOnCtrlEnter = (e: KeyboardEvent<HTMLFormElement>) => {
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            e.currentTarget.requestSubmit();
-        }
-    };
-
     return (
-        <form onSubmit={submit} onKeyDown={submitOnCtrlEnter} noValidate>
+        <form onSubmit={submit} onKeyDown={onKeyDown} noValidate>
             <fieldset disabled={busy} className="contents">
                 <Card>
                     <CardHeader>
@@ -175,12 +176,21 @@ export function Create() {
                                         ? t('create.notePlaceholder')
                                         : t('create.secretPlaceholder')
                                 }
-                                className="min-h-36 font-mono"
+                                className="min-h-28 font-mono sm:min-h-36"
                                 spellCheck={false}
                                 autoComplete="off"
+                                {...describe('secret')}
                             />
-                            <FileDrop file={file} onChange={setFile} />
-                            <p className="text-sm text-muted-foreground">
+                            <FileDrop
+                                file={file}
+                                onChange={(next) => {
+                                    clearAboutFile();
+                                    setFile(next);
+                                }}
+                                describedBy="file-hint"
+                                errorId={describe('remove-file')['aria-describedby']}
+                            />
+                            <p id="file-hint" className="text-sm text-muted-foreground">
                                 {t('create.fileLimit', {
                                     max: formatBytes(config.max_file_bytes, i18n.language),
                                 })}
@@ -212,6 +222,8 @@ export function Create() {
                                 {expiry === 'custom' && (
                                     <>
                                         <Input
+                                            id="custom-amount"
+                                            {...describe('custom-amount')}
                                             type="number"
                                             min={1}
                                             value={customAmount}
@@ -245,18 +257,26 @@ export function Create() {
                                 id="password"
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
+                                {...describe('password', 'password-hint')}
                             />
-                            <p className="text-sm text-muted-foreground">
+                            <p id="password-hint" className="text-sm text-muted-foreground">
                                 {t('create.passwordHint')}
                             </p>
                         </div>
 
                         <div className="grid gap-1">
                             <div className="flex items-center gap-3">
-                                <Switch id="split" checked={split} onCheckedChange={setSplit} />
+                                <Switch
+                                    id="split"
+                                    checked={split}
+                                    onCheckedChange={setSplit}
+                                    aria-describedby="split-hint"
+                                />
                                 <Label htmlFor="split">{t('create.split')}</Label>
                             </div>
-                            <p className="text-sm text-muted-foreground">{t('create.splitHint')}</p>
+                            <p id="split-hint" className="text-sm text-muted-foreground">
+                                {t('create.splitHint')}
+                            </p>
                         </div>
 
                         {offered && (
@@ -278,11 +298,9 @@ export function Create() {
                             </div>
                         )}
 
-                        {error && (
-                            <Alert variant="destructive">
-                                <AlertDescription>{error}</AlertDescription>
-                            </Alert>
-                        )}
+                        <p className="text-sm text-muted-foreground">{t('create.trustHint')}</p>
+
+                        {error && <ErrorAlert {...error} />}
                     </CardContent>
                     <CardFooter className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs text-muted-foreground">

@@ -2,8 +2,7 @@ import { type FormEvent, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, requestInfo } from '@/api';
 import { FileDrop } from '@/components/FileDrop';
-import { LoadError } from '@/components/LoadError';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { ErrorAlert, LoadError } from '@/components/LoadError';
 import { Button } from '@/components/ui/button';
 import {
     Card,
@@ -20,6 +19,9 @@ import { loadConfig, useConfig } from '@/config';
 import { type Bytes, fromB64 } from '@/crypto/envelope';
 import { errorKey } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
+import { useSubmitOnCtrlEnter } from '@/lib/submitOnCtrlEnter';
+import { useFormError } from '@/lib/useFormError';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 import { useStatusRead } from '@/lib/useStatusRead';
 import { BadLinkError, openRequestLabel, respond, UploadExpiredError } from '@/requests';
 import { metaFits } from '@/secrets';
@@ -57,7 +59,9 @@ export function RequestRespond({ id }: { id: string }) {
     const [file, setFile] = useState<File>();
     const [progress, setProgress] = useState<number | null>(null);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+    const { error, fail, clear, clearAboutFile, describe } = useFormError();
+    useKeepFocus(busy);
+    const onKeyDown = useSubmitOnCtrlEnter();
 
     if (outcome === 'sent')
         return <Message title={t('respond.sentTitle')} body={t('respond.sent')} />;
@@ -82,14 +86,14 @@ export function RequestRespond({ id }: { id: string }) {
     const submit = async (e: FormEvent) => {
         e.preventDefault();
         if (busy) return;
-        setError('');
-        if (text === '' && !file) return setError(t('create.empty'));
+        clear();
+        if (text === '' && !file) return fail(t('create.empty'), 'secret', true);
         const tooLarge = t('create.fileTooLarge', {
             max: formatBytes(config.max_file_bytes, i18n.language),
         });
-        if (file && file.size > config.max_file_bytes) return setError(tooLarge);
+        if (file && file.size > config.max_file_bytes) return fail(tooLarge, 'remove-file', true);
         if (!metaFits(text, file, config.max_text_bytes))
-            return setError(t(file ? 'create.noteTooLong' : 'create.tooLong'));
+            return fail(t(file ? 'create.noteTooLong' : 'create.tooLong'), 'secret', !!file);
         setBusy(true);
         try {
             await respond({ id, reqPub, text, file, onProgress: setProgress });
@@ -98,11 +102,11 @@ export function RequestRespond({ id }: { id: string }) {
             const code = err instanceof ApiError ? err.code : '';
             if (err instanceof UploadExpiredError) {
                 await loadInfo(); // is the request still open?
-                setError(t('create.uploadExpired'));
+                fail(t('create.uploadExpired'), undefined, true);
             } else if (code === 'already_answered') setOutcome('answered');
             else if (code === 'not_found') setOutcome('gone');
-            else if (code === 'too_large') setError(file ? tooLarge : t('errors.too_large'));
-            else setError(t(errorKey(err)));
+            else if (file && code === 'too_large') fail(tooLarge, 'remove-file', true);
+            else fail(t(errorKey(err)));
         } finally {
             setBusy(false);
             setProgress(null);
@@ -110,12 +114,15 @@ export function RequestRespond({ id }: { id: string }) {
     };
 
     return (
-        <form onSubmit={submit} noValidate>
+        <form onSubmit={submit} onKeyDown={onKeyDown} noValidate>
             <fieldset disabled={busy} className="contents">
                 <Card>
                     <CardHeader>
                         <CardTitle>{t('respond.title')}</CardTitle>
-                        <CardDescription>{t('respond.description')}</CardDescription>
+                        <CardDescription>
+                            {t('respond.description')}{' '}
+                            <span id="identity-hint">{t('respond.identityHint')}</span>
+                        </CardDescription>
                     </CardHeader>
                     <CardContent className="grid gap-8">
                         {info.label && (
@@ -142,12 +149,21 @@ export function RequestRespond({ id }: { id: string }) {
                                         ? t('create.notePlaceholder')
                                         : t('create.secretPlaceholder')
                                 }
-                                className="min-h-36 font-mono"
+                                className="min-h-28 font-mono sm:min-h-36"
                                 spellCheck={false}
                                 autoComplete="off"
+                                {...describe('secret', 'identity-hint')}
                             />
-                            <FileDrop file={file} onChange={setFile} />
-                            <p className="text-sm text-muted-foreground">
+                            <FileDrop
+                                file={file}
+                                onChange={(next) => {
+                                    clearAboutFile();
+                                    setFile(next);
+                                }}
+                                describedBy="file-hint"
+                                errorId={describe('remove-file')['aria-describedby']}
+                            />
+                            <p id="file-hint" className="text-sm text-muted-foreground">
                                 {t('create.fileLimit', {
                                     max: formatBytes(config.max_file_bytes, i18n.language),
                                 })}
@@ -164,11 +180,7 @@ export function RequestRespond({ id }: { id: string }) {
                                 </p>
                             </div>
                         )}
-                        {error && (
-                            <Alert variant="destructive">
-                                <AlertDescription>{error}</AlertDescription>
-                            </Alert>
-                        )}
+                        {error && <ErrorAlert {...error} />}
                     </CardContent>
                     <CardFooter className="justify-end">
                         <Button type="submit" disabled={busy}>

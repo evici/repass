@@ -18,6 +18,7 @@ import {
     toB64,
 } from './crypto/envelope';
 import type { FileJob } from './crypto/worker';
+import { type Expiry, expiryOf } from './lib/expiry';
 import {
     buildMeta,
     decryptOpened,
@@ -34,6 +35,7 @@ export interface CreatedRequest {
     reqPub: Bytes;
     reqPriv: Bytes;
     manageToken: string;
+    expiry: Expiry;
 }
 
 /**
@@ -52,13 +54,20 @@ export async function createRequest(input: {
             : toB64(await sealLabel(await labelKey(publicKey), utf8(input.label)));
     const proof = toB64(await respondProof(publicKey));
     await input.notify?.(); // last: the account may change during the steps above
+    const sentAt = Date.now();
     const res = await api.createRequest({
         expires_in: input.expiresIn,
         respond_proof: proof,
         ...(label !== undefined && { label }),
         ...(input.notify && { notify: true }),
     });
-    return { id: res.id, reqPub: publicKey, reqPriv: privateKey, manageToken: res.manage_token };
+    return {
+        id: res.id,
+        reqPub: publicKey,
+        reqPriv: privateKey,
+        manageToken: res.manage_token,
+        expiry: expiryOf(res.expires_at, sentAt, input.expiresIn),
+    };
 }
 
 const origin = () => location.origin;

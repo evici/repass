@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api';
 import { LoginRequired } from '@/auth/LoginRequired';
 import { CopyField } from '@/components/CopyField';
-import { LoadError } from '@/components/LoadError';
+import { LinkGroup } from '@/components/LinkGroup';
+import { ErrorAlert, LoadError } from '@/components/LoadError';
+import { ResultTitle } from '@/components/ResultTitle';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -20,6 +22,9 @@ import { MenuSelect } from '@/components/MenuSelect';
 import { Switch } from '@/components/ui/switch';
 import { AccountChangedError, loadConfig, useConfig, useNotifyChoice } from '@/config';
 import { errorKey } from '@/lib/errors';
+import { formatTime } from '@/lib/format';
+import { useIgnoreHeldEnter } from '@/lib/submitOnCtrlEnter';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 import { type CreatedRequest, createRequest, inboxURL, respondURL } from '@/requests';
 
 const DEFAULT_EXPIRY = 86400;
@@ -27,7 +32,7 @@ const MAX_LABEL = 200; // characters; a label names what is asked for
 
 /** Creates a secret request and shows its two links. */
 export function RequestNew() {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const { config, error: configError } = useConfig();
     const [label, setLabel] = useState('');
     const [expiry, setExpiry] = useState(String(DEFAULT_EXPIRY));
@@ -35,21 +40,44 @@ export function RequestNew() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [created, setCreated] = useState<CreatedRequest | null>(null);
+    useKeepFocus(busy);
+    const onKeyDown = useIgnoreHeldEnter();
 
     if (created) {
+        const { at, approximate } = created.expiry;
         return (
             <Card>
                 <CardHeader>
-                    <CardTitle>{t('requestNew.createdTitle')}</CardTitle>
-                    <CardDescription>{t('requestNew.createdDescription')}</CardDescription>
+                    <ResultTitle>{t('requestNew.createdTitle')}</ResultTitle>
+                    <CardDescription>
+                        {t(approximate ? 'requestNew.expiresAround' : 'requestNew.expiresHint', {
+                            when: formatTime(at, i18n.language),
+                        })}
+                    </CardDescription>
                 </CardHeader>
                 <CardContent className="grid gap-6">
-                    <CopyField label={t('requestNew.respondLink')} value={respondURL(created)} />
-                    <CopyField label={t('requestNew.inboxLink')} value={inboxURL(created)} />
-                    <Alert variant="destructive">
-                        <AlertTitle>{t('requestNew.keepInboxTitle')}</AlertTitle>
-                        <AlertDescription>{t('requestNew.keepInbox')}</AlertDescription>
-                    </Alert>
+                    <LinkGroup kind="send" title={t('requestNew.sendTitle')}>
+                        <CopyField
+                            label={t('requestNew.respondLink')}
+                            value={respondURL(created)}
+                            copyLabel={t('requestNew.copyRespond')}
+                            primary
+                            hint={t('requestNew.respondHint')}
+                        />
+                    </LinkGroup>
+                    <LinkGroup kind="keep" title={t('created.keepTitle')}>
+                        <CopyField
+                            label={t('requestNew.inboxLink')}
+                            value={inboxURL(created)}
+                            copyLabel={t('requestNew.copyInbox')}
+                            hint={
+                                <Alert variant="destructive">
+                                    <AlertTitle>{t('requestNew.keepInboxTitle')}</AlertTitle>
+                                    <AlertDescription>{t('requestNew.keepInbox')}</AlertDescription>
+                                </Alert>
+                            }
+                        />
+                    </LinkGroup>
                 </CardContent>
                 <CardFooter>
                     <Button
@@ -101,7 +129,7 @@ export function RequestNew() {
     };
 
     return (
-        <form onSubmit={submit} noValidate>
+        <form onSubmit={submit} onKeyDown={onKeyDown} noValidate>
             <fieldset disabled={busy} className="contents">
                 <Card>
                     <CardHeader>
@@ -119,8 +147,9 @@ export function RequestNew() {
                                 onChange={(e) => setLabel(e.target.value)}
                                 placeholder={t('requestNew.labelPlaceholder')}
                                 autoComplete="off"
+                                aria-describedby="label-hint"
                             />
-                            <p className="text-sm text-muted-foreground">
+                            <p id="label-hint" className="text-sm text-muted-foreground">
                                 {t('requestNew.labelHint')}
                             </p>
                         </div>
@@ -147,11 +176,7 @@ export function RequestNew() {
                                 <Label htmlFor="notify">{t('requestNew.notify')}</Label>
                             </div>
                         )}
-                        {error && (
-                            <Alert variant="destructive">
-                                <AlertDescription>{error}</AlertDescription>
-                            </Alert>
-                        )}
+                        {error && <ErrorAlert message={error} />}
                     </CardContent>
                     <CardFooter className="justify-end">
                         <Button type="submit" disabled={busy}>

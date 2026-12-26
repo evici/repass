@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 
-export function ErrorAlert({ message }: { message: string }) {
+export function ErrorAlert({ id, message }: { id?: string; message: string }) {
     return (
-        <Alert variant="destructive">
+        <Alert variant="destructive" id={id}>
             <AlertDescription>{message}</AlertDescription>
         </Alert>
     );
@@ -21,6 +22,7 @@ export function LoadError({
 }) {
     const { t } = useTranslation();
     const [busy, setBusy] = useState(false);
+    useKeepFocus(busy);
     const refresh = async () => {
         setBusy(true);
         await onRefresh();

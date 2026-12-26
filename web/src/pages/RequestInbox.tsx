@@ -1,8 +1,9 @@
-import { useCallback, useState } from 'react';
+import { Fragment, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, burnRequest, requestStatus } from '@/api';
 import { CopyField } from '@/components/CopyField';
 import { ErrorAlert, LoadError } from '@/components/LoadError';
+import { ResultTitle } from '@/components/ResultTitle';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -15,6 +16,7 @@ import {
 } from '@/components/ui/card';
 import { type Bytes, EnvelopeError, fromB64, importPrivateKey } from '@/crypto/envelope';
 import { errorKey } from '@/lib/errors';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 import { useStatusRead } from '@/lib/useStatusRead';
 import { BadAnswerError, BadLinkError, openAnswer, openRequestLabel } from '@/requests';
 import { type Revealed, UndecryptableError } from '@/secrets';
@@ -52,6 +54,9 @@ export function RequestInbox({ id }: { id: string }) {
     const [actionError, setActionError] = useState('');
     const [busy, setBusy] = useState<'' | 'refresh' | 'burn' | 'open'>('');
     const [askedToBurn, setAskedToBurn] = useState(false);
+    const [cancelled, setCancelled] = useState(false); // gives the focus back to the burn button
+    const refreshRef = useRef<HTMLButtonElement>(null);
+    useKeepFocus(busy !== '', refreshRef);
     const [answer, setAnswer] = useState<Revealed | null>(null);
 
     const invalid =
@@ -100,7 +105,12 @@ export function RequestInbox({ id }: { id: string }) {
     );
 
     const refreshButton = (
-        <Button variant="outline" disabled={busy !== ''} onClick={() => run('refresh')}>
+        <Button
+            ref={refreshRef}
+            variant="outline"
+            disabled={busy !== ''}
+            onClick={() => run('refresh')}
+        >
             {busy === 'refresh' ? t('status.refreshing') : t('status.refresh')}
         </Button>
     );
@@ -174,7 +184,7 @@ export function RequestInbox({ id }: { id: string }) {
                     </CardContent>
                     <CardFooter className="flex flex-wrap gap-2">
                         {confirming ? (
-                            <>
+                            <Fragment key="confirm">
                                 <Button
                                     variant="destructive"
                                     disabled={busy !== ''}
@@ -184,14 +194,18 @@ export function RequestInbox({ id }: { id: string }) {
                                 </Button>
                                 <Button
                                     variant="outline"
+                                    autoFocus
                                     disabled={busy !== ''}
-                                    onClick={() => setAskedToBurn(false)}
+                                    onClick={() => {
+                                        setAskedToBurn(false);
+                                        setCancelled(true);
+                                    }}
                                 >
                                     {t('status.cancel')}
                                 </Button>
-                            </>
+                            </Fragment>
                         ) : (
-                            <>
+                            <Fragment key="actions">
                                 {openable && (
                                     <Button disabled={busy !== ''} onClick={() => run('open')}>
                                         {busy === 'open' ? t('reveal.working') : t('inbox.open')}
@@ -201,13 +215,14 @@ export function RequestInbox({ id }: { id: string }) {
                                 {burnable && (
                                     <Button
                                         variant="destructive"
+                                        autoFocus={cancelled}
                                         disabled={busy !== ''}
                                         onClick={() => setAskedToBurn(true)}
                                     >
                                         {t('inbox.burn')}
                                     </Button>
                                 )}
-                            </>
+                            </Fragment>
                         )}
                     </CardFooter>
                 </Card>
@@ -215,7 +230,7 @@ export function RequestInbox({ id }: { id: string }) {
             {answer?.kind === 'text' && (
                 <Card>
                     <CardHeader>
-                        <CardTitle>{t('inbox.answerTitle')}</CardTitle>
+                        <ResultTitle>{t('inbox.answerTitle')}</ResultTitle>
                         <CardDescription>{t('inbox.answerConsumed')}</CardDescription>
                     </CardHeader>
                     <CardContent>

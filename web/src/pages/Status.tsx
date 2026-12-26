@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { Fragment, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, burnSecret, secretStatus } from '@/api';
 import { ErrorAlert, LoadError } from '@/components/LoadError';
@@ -13,6 +13,7 @@ import {
     CardTitle,
 } from '@/components/ui/card';
 import { errorKey } from '@/lib/errors';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 import { useStatusRead } from '@/lib/useStatusRead';
 
 const maxFailedAttempts = 10; // store.MaxFailedAttempts
@@ -36,6 +37,9 @@ export function Status({ id }: { id: string }) {
     const [actionError, setActionError] = useState('');
     const [busy, setBusy] = useState<'' | 'refresh' | 'burn'>('');
     const [askedToBurn, setAskedToBurn] = useState(false);
+    const [cancelled, setCancelled] = useState(false); // gives the focus back to the burn button
+    const refreshRef = useRef<HTMLButtonElement>(null);
+    useKeepFocus(busy !== '', refreshRef);
 
     const invalid =
         token === '' || (readError instanceof ApiError && readError.code === 'not_found');
@@ -61,7 +65,12 @@ export function Status({ id }: { id: string }) {
     };
 
     const refreshButton = (
-        <Button variant="outline" disabled={busy !== ''} onClick={() => run('refresh')}>
+        <Button
+            ref={refreshRef}
+            variant="outline"
+            disabled={busy !== ''}
+            onClick={() => run('refresh')}
+        >
             {busy === 'refresh' ? t('status.refreshing') : t('status.refresh')}
         </Button>
     );
@@ -153,7 +162,7 @@ export function Status({ id }: { id: string }) {
             </CardContent>
             <CardFooter className="flex flex-wrap gap-2">
                 {confirming ? (
-                    <>
+                    <Fragment key="confirm">
                         <Button
                             variant="destructive"
                             disabled={busy !== ''}
@@ -163,25 +172,30 @@ export function Status({ id }: { id: string }) {
                         </Button>
                         <Button
                             variant="outline"
+                            autoFocus
                             disabled={busy !== ''}
-                            onClick={() => setAskedToBurn(false)}
+                            onClick={() => {
+                                setAskedToBurn(false);
+                                setCancelled(true);
+                            }}
                         >
                             {t('status.cancel')}
                         </Button>
-                    </>
+                    </Fragment>
                 ) : (
-                    <>
+                    <Fragment key="actions">
                         {refreshButton}
                         {burnable && (
                             <Button
                                 variant="destructive"
+                                autoFocus={cancelled}
                                 disabled={busy !== ''}
                                 onClick={() => setAskedToBurn(true)}
                             >
                                 {t('status.burn')}
                             </Button>
                         )}
-                    </>
+                    </Fragment>
                 )}
             </CardFooter>
         </Card>
