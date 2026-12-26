@@ -1,3 +1,4 @@
+import { ChevronDownIcon } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api';
@@ -84,6 +85,13 @@ export function Create() {
             : secs % 3600 === 0
               ? t('duration.hours', { count: secs / 3600 })
               : t('duration.minutes', { count: Math.round(secs / 60) });
+
+    // Names the choices only, never the password or the email address.
+    const activeOptions = [
+        password !== '' && t('create.optionPassword'),
+        split && t('create.optionSplit'),
+        notify && t('create.optionNotify'),
+    ].filter(Boolean);
 
     const submit = async (e: FormEvent) => {
         e.preventDefault();
@@ -251,40 +259,66 @@ export function Create() {
                             <Label htmlFor="one-time">{t('create.oneTime')}</Label>
                         </div>
 
-                        <div className="grid gap-3">
-                            <Label htmlFor="password">{t('create.password')}</Label>
-                            <SecretInput
-                                id="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                {...describe('password', 'password-hint')}
-                            />
-                            <p id="password-hint" className="text-sm text-muted-foreground">
-                                {t('create.passwordHint')}
-                            </p>
-                        </div>
-
-                        <div className="grid gap-1">
-                            <div className="flex items-center gap-3">
-                                <Switch
-                                    id="split"
-                                    checked={split}
-                                    onCheckedChange={setSplit}
-                                    aria-describedby="split-hint"
+                        <details className="group rounded-lg border">
+                            <summary className="flex cursor-pointer list-none items-start gap-3 rounded-lg p-3 text-sm outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                                <ChevronDownIcon
+                                    className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-180"
+                                    aria-hidden
                                 />
-                                <Label htmlFor="split">{t('create.split')}</Label>
-                            </div>
-                            <p id="split-hint" className="text-sm text-muted-foreground">
-                                {t('create.splitHint')}
-                            </p>
-                        </div>
+                                <span className="grid min-w-0 gap-1">
+                                    <span className="font-medium">
+                                        {t(offered ? 'create.optionsWithEmail' : 'create.options')}
+                                    </span>
+                                    {activeOptions.length > 0 && (
+                                        <span className="text-muted-foreground">
+                                            {t('create.optionsActive', {
+                                                options: activeOptions.join(', '),
+                                            })}
+                                        </span>
+                                    )}
+                                </span>
+                            </summary>
+                            <div className="grid gap-8 border-t p-3">
+                                <div className="grid gap-3">
+                                    <Label htmlFor="password">{t('create.password')}</Label>
+                                    <SecretInput
+                                        id="password"
+                                        value={password}
+                                        onChange={(e) => setPassword(e.target.value)}
+                                        {...describe('password', 'password-hint')}
+                                    />
+                                    <p id="password-hint" className="text-sm text-muted-foreground">
+                                        {t('create.passwordHint')}
+                                    </p>
+                                </div>
 
-                        {offered && (
-                            <div className="flex items-center gap-3">
-                                <Switch id="notify" checked={notify} onCheckedChange={setNotify} />
-                                <Label htmlFor="notify">{t('create.notify')}</Label>
+                                <div className="grid gap-1">
+                                    <div className="flex items-center gap-3">
+                                        <Switch
+                                            id="split"
+                                            checked={split}
+                                            onCheckedChange={setSplit}
+                                            aria-describedby="split-hint"
+                                        />
+                                        <Label htmlFor="split">{t('create.split')}</Label>
+                                    </div>
+                                    <p id="split-hint" className="text-sm text-muted-foreground">
+                                        {t('create.splitHint')}
+                                    </p>
+                                </div>
+
+                                {offered && (
+                                    <div className="flex items-center gap-3">
+                                        <Switch
+                                            id="notify"
+                                            checked={notify}
+                                            onCheckedChange={setNotify}
+                                        />
+                                        <Label htmlFor="notify">{t('create.notify')}</Label>
+                                    </div>
+                                )}
                             </div>
-                        )}
+                        </details>
 
                         {progress !== null && (
                             <div className="grid gap-3">

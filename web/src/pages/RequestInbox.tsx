@@ -17,7 +17,7 @@ import {
 import { type Bytes, EnvelopeError, fromB64, importPrivateKey } from '@/crypto/envelope';
 import { errorKey } from '@/lib/errors';
 import { useKeepFocus } from '@/lib/useKeepFocus';
-import { useStatusRead } from '@/lib/useStatusRead';
+import { burnUncertain, useStatusRead } from '@/lib/useStatusRead';
 import { BadAnswerError, BadLinkError, openAnswer, openRequestLabel } from '@/requests';
 import { type Revealed, UndecryptableError } from '@/secrets';
 import { FileCard } from './Reveal';
@@ -48,10 +48,12 @@ export function RequestInbox({ id }: { id: string }) {
         const pub = (await importPrivateKey(link!.reqPriv)).publicKey;
         return { status, label: status.label ? await openRequestLabel(pub, status.label) : '' };
     }, [id, link]);
-    // The status is outdated from an accepted burn until it has been read again.
+    // The status is outdated from a burn, unless refused, until it has been read again.
     const { data, error: readError, outdated, load } = useStatusRead(link && read);
     const { status, label } = data ?? { status: null, label: '' };
     const [actionError, setActionError] = useState('');
+    const [burnError, setBurnError] = useState(''); // of a burn that may have been done
+    const [burnAccepted, setBurnAccepted] = useState(false);
     const [busy, setBusy] = useState<'' | 'refresh' | 'burn' | 'open'>('');
     const [askedToBurn, setAskedToBurn] = useState(false);
     const [cancelled, setCancelled] = useState(false); // gives the focus back to the burn button
@@ -64,17 +66,22 @@ export function RequestInbox({ id }: { id: string }) {
         (readError instanceof ApiError && readError.code === 'not_found') ||
         readError instanceof BadLinkError || // the link's key doesn't fit
         readError instanceof EnvelopeError;
+    const burnable = !outdated && (status?.state === 'open' || status?.state === 'answered');
+    const unread = burnAccepted ? 'status.burnedRefreshFailed' : 'status.invalidTitle';
     const error =
         actionError ||
-        (readError ? t(outdated ? 'status.burnedRefreshFailed' : errorKey(readError)) : '');
+        (burnable && burnError) || // the burn was not done after all
+        (readError ? t(outdated ? unread : errorKey(readError)) : '');
 
     const run = async (kind: 'refresh' | 'burn' | 'open') => {
         if (!link || !status) return;
         setBusy(kind);
         setActionError('');
+        setBurnError('');
         try {
             if (kind === 'burn') {
                 await burnRequest(id, link.manageToken);
+                setBurnAccepted(true);
                 setAskedToBurn(false);
             } else if (kind === 'open') {
                 setAnswer(
@@ -83,6 +90,13 @@ export function RequestInbox({ id }: { id: string }) {
             }
             await load(kind === 'burn');
         } catch (err) {
+            if (kind === 'burn' && burnUncertain(err)) {
+                // Never sent again by itself: the status tells whether it was done.
+                setAskedToBurn(false);
+                setBurnError(t(errorKey(err)));
+                await load(true);
+                return;
+            }
             const code = err instanceof ApiError ? err.code : '';
             // An unusable response to an open may still have consumed the answer.
             const lost =
@@ -136,7 +150,6 @@ export function RequestInbox({ id }: { id: string }) {
         );
     }
     const openable = !outdated && status.state === 'answered' && !answer;
-    const burnable = !outdated && (status.state === 'open' || status.state === 'answered');
     const confirming = askedToBurn && burnable;
 
     return (

@@ -122,6 +122,7 @@ for (const { path, field, api, submit } of forms) {
     async function optIn(page: Page) {
         await page.goto(path);
         await page.getByLabel(field, { exact: true }).fill('synthetic');
+        if (path === '/') await page.locator('summary').click();
         await emailMe(page).click();
         await expect(emailMe(page)).toBeChecked();
     }

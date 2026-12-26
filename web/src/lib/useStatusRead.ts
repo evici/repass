@@ -1,5 +1,13 @@
 import { useState, useSyncExternalStore } from 'react';
+import { ApiError } from '@/api';
 import { createReader, type Reader } from './reader';
+
+/**
+ * Whether a failed burn may have changed the state all the same: anything but
+ * the server's refusal (4xx). not_found is no refusal: there is nothing left.
+ */
+export const burnUncertain = (err: unknown) =>
+    !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 404);
 
 /**
  * Reads a status on mount, when the tab becomes visible, and on load(); see

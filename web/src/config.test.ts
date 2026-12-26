@@ -72,15 +72,17 @@ it('confirms the account before it is acted on', async () => {
     const stop = shared.subscribeConfig(() => {});
     await vi.waitFor(() => expect(user()).toBe('a@example.com'));
     await expect(shared.confirmConfig()).resolves.toEqual(config('a@example.com'));
-    expect(fetch).toHaveBeenCalledTimes(1); // nothing to confirm
+    expect(fetch).toHaveBeenCalledTimes(2); // asked again, though nothing hinted at a change
 
     const next = heldResponse();
     fetch.mockReturnValueOnce(next.promise);
     page.dispatchEvent(new Event('visibilitychange'));
     const confirmed = shared.confirmConfig();
+    expect(fetch).toHaveBeenCalledTimes(3); // waits for the load under way
+    fetch.mockImplementation(async () => Response.json(config('c@example.com')));
     next.resolve(Response.json(config('b@example.com')));
-    await expect(confirmed).resolves.toEqual(config('b@example.com'));
-    expect(fetch).toHaveBeenCalledTimes(2); // joined the load under way
+    await expect(confirmed).resolves.toEqual(config('c@example.com'));
+    expect(fetch).toHaveBeenCalledTimes(4); // that answer may be old by now
 
     fetch.mockRejectedValue(new TypeError('fetch failed'));
     await shared.loadConfig();
@@ -130,6 +132,27 @@ describe('sendAs', () => {
             for (const next of seen) await becomes(next);
         });
         expect(result).toBeInstanceOf(shared.AccountChangedError);
+        expect(sent).toBe(0);
+    });
+
+    // Another visible window can change the account without an event in this one.
+    it.each([
+        ['another account', as('b@example.com')],
+        ['logged out', as(null)],
+        ['email unavailable', as('a@example.com', false)],
+    ])('stops after a change that no event announced: %s', async (_name, next) => {
+        const { result, sent } = await send(async () => {
+            fetch.mockImplementation(async () => Response.json(next));
+        });
+        expect(result).toBeInstanceOf(shared.AccountChangedError);
+        expect(sent).toBe(0);
+    });
+
+    it('stops if the fresh check fails', async () => {
+        const { result, sent } = await send(async () => {
+            fetch.mockRejectedValue(new TypeError('fetch failed'));
+        });
+        expect(result).toMatchObject({ code: 'network' });
         expect(sent).toBe(0);
     });
 

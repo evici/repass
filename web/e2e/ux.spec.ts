@@ -72,6 +72,7 @@ test('a secret is created, copied, and revealed with the keyboard alone', async 
 test('what to send and what to keep are separate, labelled groups', async ({ page }) => {
     await page.goto('/');
     await page.getByLabel('Secret', { exact: true }).fill('synthetic');
+    await page.locator('summary').click();
     await page.getByLabel('Send the key separately').click();
     await page.getByRole('button', { name: 'Create secret link' }).click();
     let send = page.getByRole('region', { name: 'Send to the recipient' });
@@ -130,6 +131,7 @@ test('an error moves focus to its field and describes it', async ({ page }) => {
         await expect(secret).toHaveAccessibleDescription(/Enter a secret or choose a file first/);
     }
     await page.keyboard.type('synthetic');
+    await page.locator('summary').click();
     await page.getByLabel(/Extra password/).fill('right one');
     await page.keyboard.press('Enter');
     await page.goto(await page.getByLabel('Link', { exact: true }).inputValue());
@@ -178,6 +180,7 @@ async function repeat(page: Page, key: string) {
 test('a held Enter tries a wrong password only once', async ({ page }) => {
     await page.goto('/');
     await page.getByLabel('Secret', { exact: true }).fill('synthetic');
+    await page.locator('summary').click();
     await page.getByLabel(/Extra password/).fill('right one');
     await page.getByRole('button', { name: 'Create secret link' }).click();
     await page.goto(await page.getByLabel('Link', { exact: true }).inputValue());
@@ -338,6 +341,105 @@ test('changing the file clears only errors that concern the file', async ({ page
         await expect(alert).toHaveText("Couldn't reach the server. Try again.");
     }
 });
+
+for (const { locale, label, labelWithEmail, on, password, key, email, hint, another } of [
+    {
+        locale: 'en-US',
+        label: 'Password and key options',
+        labelWithEmail: 'Password, key, and email options',
+        on: 'On: ',
+        password: 'extra password',
+        key: 'separate key',
+        email: 'email notification',
+        hint: /^The recipient must also enter this/,
+        another: 'Create another secret',
+    },
+    {
+        locale: 'de-DE',
+        label: 'Optionen für Passwort und Schlüssel',
+        labelWithEmail: 'Optionen für Passwort, Schlüssel und E-Mail',
+        on: 'Aktiv: ',
+        password: 'zusätzliches Passwort',
+        key: 'getrennter Schlüssel',
+        email: 'E-Mail-Benachrichtigung',
+        hint: /^Der Empfänger muss es ebenfalls eingeben/,
+        another: 'Weiteres Geheimnis teilen',
+    },
+]) {
+    test.describe(`optional choices, ${locale}`, () => {
+        test.use({ locale, viewport: { width: 320, height: 640 } });
+        test('are folded away, but named and summarised', async ({ page }) => {
+            let user: string | null = 'a@example.com';
+            await page.route('**/api/config', async (route) => {
+                const response = await route.fetch();
+                const auth = { required: false, login: true, user, notify: user !== null };
+                await route.fulfill({ response, json: { ...(await response.json()), auth } });
+            });
+            const bodies: Record<string, unknown>[] = [];
+            page.on('request', (r) => {
+                if (r.method() === 'POST') bodies.push(r.postDataJSON());
+            });
+            const summary = page.locator('summary');
+            const folded = ['#password', '#split', '#notify'].map((id) => page.locator(id));
+
+            await page.goto('/');
+            await expect(summary).toHaveText(labelWithEmail);
+            await expect(page.locator('#one-time')).toBeVisible();
+            await expect(page.locator('#one-time')).toBeChecked();
+            await expect(page.locator('[aria-labelledby^="expiry-label"]')).toBeVisible();
+            await expect(page.locator('button[type=submit]')).toHaveCount(1);
+            for (const control of folded) await expect(control).toBeHidden();
+            await expectFits(page);
+            await page.locator('#secret').fill('synthetic');
+
+            await page.locator('#one-time').focus();
+            await page.keyboard.press('Tab');
+            await expect(summary).toBeFocused();
+            await page.keyboard.press('Enter');
+            for (const control of folded) await expect(control).toBeVisible();
+            await expect(page.getByText(hint)).toBeVisible();
+            await page.keyboard.press('Tab');
+            await expect(page.locator('#password')).toBeFocused();
+            await page.keyboard.type('synthetic pw');
+            await expect(summary).toContainText(on + password);
+            await page.keyboard.press('Tab');
+            await expect(page.locator('#split')).toBeFocused();
+            await page.keyboard.press('Space');
+            await page.keyboard.press('Tab');
+            await expect(page.locator('#notify')).toBeFocused();
+            await page.keyboard.press('Space');
+
+            const expectSummary = async () => {
+                await expect(summary).toContainText(on + [password, key, email].join(', '));
+                await expect(summary).not.toContainText('synthetic');
+                await expect(summary).not.toContainText('example.com');
+                await expectFits(page);
+            };
+            await expectSummary();
+            await summary.focus();
+            await page.keyboard.press('Space');
+            for (const control of folded) await expect(control).toBeHidden();
+            await expectSummary();
+
+            // The consent ends with the login, also while it is folded away.
+            user = null;
+            await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+            await expect(summary).toHaveText(label + on + [password, key].join(', '));
+
+            await page.keyboard.press('Control+Enter');
+            await expect(page.locator('input[readonly]')).toHaveCount(3);
+            expect(bodies).toHaveLength(1);
+            expect(bodies[0]).not.toHaveProperty('notify');
+
+            // Only the password is cleared for the next secret.
+            await page.getByRole('button', { name: another }).click();
+            await expect(summary).toHaveText(label + on + key);
+            await summary.click();
+            await expect(page.locator('#password')).toHaveValue('');
+            await expect(page.locator('#split')).toBeChecked();
+        });
+    });
+}
 
 for (const { locale, privacy, exclusive } of [
     { locale: 'en-US', privacy: /Keep this link private/, exclusive: /Only you/ },
@@ -515,6 +617,8 @@ for (const locale of ['en-US', 'de-DE']) {
             await expect(page.locator('#secret')).toBeInViewport({ ratio: 1 });
             await expectFits(page);
             await page.locator('#secret').fill('synthetic');
+            await page.locator('summary').click();
+            await expectFits(page);
             await page.locator('#split').click();
             await page.locator('button[type=submit]').click();
             const shown = page.locator('input[readonly]');

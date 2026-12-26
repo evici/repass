@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/card';
 import { errorKey } from '@/lib/errors';
 import { useKeepFocus } from '@/lib/useKeepFocus';
-import { useStatusRead } from '@/lib/useStatusRead';
+import { burnUncertain, useStatusRead } from '@/lib/useStatusRead';
 
 const maxFailedAttempts = 10; // store.MaxFailedAttempts
 
@@ -27,7 +27,7 @@ export function Status({ id }: { id: string }) {
     const { t, i18n } = useTranslation();
     const [token] = useState(() => location.hash.slice(1));
     const read = useCallback(() => secretStatus(id, token), [id, token]);
-    // The status is outdated from an accepted burn until it has been read again.
+    // The status is outdated from a burn, unless refused, until it has been read again.
     const {
         data: status,
         error: readError,
@@ -35,6 +35,8 @@ export function Status({ id }: { id: string }) {
         load,
     } = useStatusRead(token === '' ? null : read);
     const [actionError, setActionError] = useState('');
+    const [burnError, setBurnError] = useState(''); // of a burn that may have been done
+    const [burnAccepted, setBurnAccepted] = useState(false);
     const [busy, setBusy] = useState<'' | 'refresh' | 'burn'>('');
     const [askedToBurn, setAskedToBurn] = useState(false);
     const [cancelled, setCancelled] = useState(false); // gives the focus back to the burn button
@@ -43,22 +45,31 @@ export function Status({ id }: { id: string }) {
 
     const invalid =
         token === '' || (readError instanceof ApiError && readError.code === 'not_found');
+    const burnable = !outdated && (status?.state === 'available' || status?.state === 'pending');
+    const unread = burnAccepted ? 'status.burnedRefreshFailed' : 'status.invalidTitle';
     const error =
         actionError ||
-        (readError ? t(outdated ? 'status.burnedRefreshFailed' : errorKey(readError)) : '');
+        (burnable && burnError) || // the burn was not done after all
+        (readError ? t(outdated ? unread : errorKey(readError)) : '');
 
     const run = async (kind: 'refresh' | 'burn') => {
         setBusy(kind);
         setActionError('');
+        setBurnError('');
         try {
             if (kind === 'burn') {
                 await burnSecret(id, token);
+                setBurnAccepted(true);
                 setAskedToBurn(false);
             }
             await load(kind === 'burn');
         } catch (err) {
-            if (err instanceof ApiError && err.code === 'not_found') await load();
-            else setActionError(t(errorKey(err)));
+            if (burnUncertain(err)) {
+                // Never sent again by itself: the status tells whether it was done.
+                setAskedToBurn(false);
+                setBurnError(t(errorKey(err)));
+                await load(true);
+            } else setActionError(t(errorKey(err)));
         } finally {
             setBusy('');
         }
@@ -97,7 +108,6 @@ export function Status({ id }: { id: string }) {
                       : 'status.state_available_reusable',
               )
             : t(`status.state_${status.state}`);
-    const burnable = !outdated && (status.state === 'available' || status.state === 'pending');
     const confirming = askedToBurn && burnable;
     const rows: [string, string][] = [
         [t('status.kind'), t(status.one_time ? 'status.kind_oneTime' : 'status.kind_reusable')],

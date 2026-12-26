@@ -11,10 +11,15 @@ export const configState = reader.state;
 export const subscribeConfig = reader.subscribe;
 export const loadConfig = () => reader.load();
 
-/** The config with the account as it is now. Throws ApiError if that can't be checked. */
+/**
+ * The config with the account as it is now. Always asks the server: another
+ * window can change the account without any event in this one. A read under way
+ * is awaited first, so that its answer is seen too. Throws ApiError if the
+ * account can't be checked.
+ */
 export async function confirmConfig(): Promise<Config> {
     await reader.pending();
-    if (reader.state().outdated || !reader.state().data) await reader.load();
+    await reader.load();
     const { data, error, outdated } = reader.state();
     if (!data || outdated) throw error;
     return data;

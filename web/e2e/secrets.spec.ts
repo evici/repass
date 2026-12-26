@@ -22,6 +22,7 @@ async function createSecret(
         await page.getByLabel('Expires after').click();
         await page.getByRole('menuitemradio', { name: opts.expiry }).click();
     }
+    if (opts.password || opts.split) await page.locator('summary').click();
     if (opts.password) await page.getByLabel(/Extra password/).fill(opts.password);
     if (opts.split) await page.getByLabel('Send the key separately').click();
     await page.getByRole('button', { name: 'Create secret link' }).click();
