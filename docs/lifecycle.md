@@ -24,8 +24,8 @@ What each fact about a secret or a request's answer means, when it becomes true,
 
 - `request.answered` counts submissions, so one request can have several. `answered_at` is when the current answer was submitted, not when it became ready; status shows it once the answer is ready.
 - `request.ready` is off by default. Turn it on with `--request-ready-events`. It has the same fields as `request.answered`. The email doesn't depend on this flag.
-- An answer becomes ready at most once per request. The email address is taken and cleared in the same transaction, so a retry can't send a second email.
-- Delivery is separate: after that transaction, events go to the audit log, and webhooks and emails to in-memory queues. Written audit lines persist where the log is kept; the queues do not survive a crash or restart. A crash before the audit write can lose that line too, and a webhook retry can repeat an event. Request status is authoritative.
+- An answer becomes ready at most once per request. The email address is taken and cleared in the same transaction, so a repeated completion can't queue a second email. The email is queued at most once; that doesn't guarantee one delivery.
+- Delivery is separate: after that transaction, events go to the audit log, and webhooks and emails to in-memory queues. Written audit lines persist where the log is kept; the queues do not survive a crash or restart. A crash before the audit write can lose that line too. An attempt whose outcome is unclear, such as a connection lost before the receiver's answer arrives, is retried, so a webhook event or an email can arrive more than once. Request status is authoritative.
 
 ## Expiry
 

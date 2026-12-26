@@ -3,6 +3,8 @@ package notify
 import (
 	"context"
 	"log"
+	"net"
+	"net/textproto"
 	"os"
 	"sync"
 	"testing"
@@ -196,6 +198,53 @@ func TestFailuresAndRetriesAreCounted(t *testing.T) {
 			t.Errorf("after a shutdown: %+v", got)
 		}
 	})
+}
+
+// A relay that accepts the message has it, even if it then drops the
+// connection instead of answering QUIT: sending again would deliver it twice.
+func TestAcceptedMailIsNotSentAgain(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := 0
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			tp := textproto.NewConn(c)
+			tp.PrintfLine("220 ready")
+			for {
+				line, err := tp.ReadLine()
+				if err != nil {
+					break
+				}
+				if line != "DATA" {
+					tp.PrintfLine("250 ok")
+					continue
+				}
+				tp.PrintfLine("354 go ahead")
+				if _, err := tp.ReadDotBytes(); err == nil {
+					accepted++
+					tp.PrintfLine("250 accepted")
+				}
+				break
+			}
+			tp.Close()
+		}
+	}()
+	m := NewMailer(MailConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "repass@example.com"})
+	m.sleep = noSleep
+	logged := captureLog(func() { m.deliver(context.Background(), mailItem{"a@example.com", opened}) })
+	ln.Close()
+	<-done
+	if got := m.Stats(); accepted != 1 || got != (Stats{Sent: 1}) || logged != "" {
+		t.Fatalf("accepted %d times, stats %+v, logged %v; want one silent success", accepted, got, logged != "")
+	}
 }
 
 func TestMailerCountsSent(t *testing.T) {

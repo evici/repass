@@ -184,5 +184,8 @@ func (m *Mailer) send(to string, msg []byte) error {
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// The relay has accepted the message. A failed goodbye doesn't change that,
+	// and reporting it would send the mail again.
+	_ = c.Quit()
+	return nil
 }
