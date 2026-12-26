@@ -5,7 +5,7 @@ import {
     type Bytes,
     CHUNK_SIZE,
     decryptStream,
-    encryptFile,
+    encryptStream,
     type Keys,
     streamSize,
 } from './crypto/envelope';
@@ -57,6 +57,21 @@ const putPart = (id: string, token: string, part: number, body: Uint8Array) =>
         (err) => err instanceof api.ApiError && err.code === 'out_of_order',
     );
 
+const READ_SIZE = 256 * 1024; // plaintext read from the file at once
+
+/** The file's bytes, read as needed. Blob.stream() would let the browser choose how much to read at once. */
+function readFile(file: Blob): ReadableStream<Bytes> {
+    let offset = 0;
+    return new ReadableStream({
+        async pull(controller) {
+            if (offset >= file.size) return controller.close();
+            const slice = file.slice(offset, offset + READ_SIZE);
+            offset += slice.size;
+            controller.enqueue(new Uint8Array(await slice.arrayBuffer()));
+        },
+    });
+}
+
 /** Encrypts file and uploads it as the pending file of secret id, then completes the upload. */
 export async function uploadFile(
     ks: Keys,
@@ -66,7 +81,7 @@ export async function uploadFile(
     onProgress: Progress,
 ) {
     const total = streamSize(file.size);
-    const reader = encryptFile(ks, file).getReader();
+    const reader = readFile(file).pipeThrough(encryptStream(ks)).getReader();
     const buf = new Uint8Array(MAX_PART);
     let len = 0;
     let part = 0;

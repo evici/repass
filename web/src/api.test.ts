@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import transfer from '../../testdata/vectors/transfer.json';
 import * as api from './api';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -57,6 +58,7 @@ const calls: [string, () => Promise<unknown>, object][] = [
         () => api.createSecret(secretReq),
         { id: 'i', status_token: 's', expires_at: time },
     ],
+    ['create file, as the server tests pin it', fileSecret, transfer.create.response],
     ['open text', () => api.openSecret('id', verifiers), { meta: 'm', one_time: true }],
     [
         'open file',

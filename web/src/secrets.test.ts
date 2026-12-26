@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import transfer from '../../testdata/vectors/transfer.json';
 import { derive, newKey, sealMeta, toB64 } from './crypto/envelope';
 import { createSecret, decryptOpened, UndecryptableError } from './secrets';
 
@@ -72,6 +73,15 @@ describe("a created secret's expiry", () => {
             at: Date.parse('2026-12-26T11:00:30Z'),
             approximate: false,
         });
+    });
+
+    it('is at most a second before the server drops the secret', async () => {
+        const { now, expires_in, response } = transfer.create;
+        const { expiry } = await create(response.expires_at);
+        const early = Date.parse(now) + expires_in * 1000 - expiry.at;
+        expect(expiry.approximate).toBe(false);
+        expect(early).toBeGreaterThanOrEqual(0);
+        expect(early).toBeLessThan(1000);
     });
 
     it('does not depend on the clock of this device', async () => {
