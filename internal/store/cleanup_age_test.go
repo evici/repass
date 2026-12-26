@@ -57,6 +57,46 @@ func TestCleanupAgeRespectsDownloadGrant(t *testing.T) {
 	wantAge(t, s, t0.Add(3*time.Minute), 2*time.Minute)
 }
 
+// However late a sweep finds them, files count from when they should have
+// gone: at the secret's expiry, or for an unfinished upload at the end of its
+// window if that is earlier. The reported expiry stays the secret's own.
+func TestCleanupAgeOfLateSweep(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		complete bool
+		lifetime time.Duration
+		eligible time.Duration // after t0
+	}{
+		{"stalled upload", false, 24 * time.Hour, UploadWindow},
+		{"stalled upload past its expiry", false, 2 * time.Hour, UploadWindow},
+		{"pending upload that expired first", false, 30 * time.Minute, 30 * time.Minute},
+		{"complete file", true, 2 * time.Hour, 2 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dir := openStore(t)
+			expires := t0.Add(tc.lifetime)
+			c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 1, ExpiresAt: expires})
+			if tc.complete {
+				upload(t, s, c, "x")
+			}
+			unblock := block(t, dir, c.ID)
+			now := t0.Add(5 * time.Hour)
+			got, err := s.Sweep(ctx, now)
+			if err == nil {
+				t.Fatal("sweep deleted blocked files")
+			}
+			if len(got) != 1 || got[0].ID != c.ID || !got[0].ExpiresAt.Equal(expires) {
+				t.Fatalf("expired %+v, want the secret with its own expiry", got)
+			}
+			wantAge(t, s, now, now.Sub(t0.Add(tc.eligible)))
+			unblock()
+			now = now.Add(time.Minute)
+			mustSweep(t, s, now)
+			wantAge(t, s, now, 0)
+		})
+	}
+}
+
 // Queueing a cleanup again keeps its first time; replacing the answer ends it.
 func TestCleanupAgeOfReplacedAnswer(t *testing.T) {
 	s, dir := openStore(t)
@@ -74,6 +114,42 @@ func TestCleanupAgeOfReplacedAnswer(t *testing.T) {
 	unblock()
 	respondFile(t, s, r.ID, now)
 	wantAge(t, s, now, 0)
+}
+
+// Replacing or burning a stalled answer before any sweep has seen it counts
+// from the end of its upload window; an answer still in its window, from now.
+func TestCleanupAgeOfUnsweptAnswer(t *testing.T) {
+	replace := func(s *SQLite, r CreatedRequest, now time.Time) error {
+		ns := NewSecret{Meta: pwMeta, Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: true, FileSize: 1}
+		_, err := s.Respond(ctx, r.ID, []byte("proof"), ns, at(now))
+		return err
+	}
+	burn := func(s *SQLite, r CreatedRequest, now time.Time) error {
+		_, _, err := s.BurnRequest(ctx, r.ID, r.ManageToken, now)
+		return err
+	}
+	for name, end := range map[string]func(*SQLite, CreatedRequest, time.Time) error{"replace": replace, "burn": burn} {
+		for _, tc := range []struct{ after, eligible time.Duration }{
+			{30 * time.Minute, 30 * time.Minute},
+			{3 * time.Hour, UploadWindow},
+		} {
+			t.Run(name+" after "+tc.after.String(), func(t *testing.T) {
+				s, dir := openStore(t)
+				r := newReq(t, s, t0.Add(48*time.Hour))
+				respondFile(t, s, r.ID, t0)
+				unblock := block(t, dir, r.ID)
+				now := t0.Add(tc.after)
+				if err := end(s, r, now); err == nil {
+					t.Fatal("deleted blocked files")
+				}
+				now = now.Add(5 * time.Minute)
+				wantAge(t, s, now, now.Sub(t0.Add(tc.eligible)))
+				unblock()
+				mustSweep(t, s, now)
+				wantAge(t, s, now, 0)
+			})
+		}
+	}
 }
 
 func TestOldestCleanupIsBounded(t *testing.T) {

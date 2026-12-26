@@ -232,18 +232,22 @@ func (s *SQLite) dropAnswer(ctx context.Context, id string, proof []byte, now fu
 	if _, err := openRequest(ctx, tx, id, proof, t); err != nil {
 		return false, err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE id = ? AND eph_pub IS NOT NULL`, id)
-	if err != nil {
+	// A stalled upload's files were due at the end of its window, not only now.
+	// The request is open, so its expiry can't have come first.
+	due := ms(t)
+	err = tx.QueryRowContext(ctx, `DELETE FROM secrets WHERE id = ?1 AND eph_pub IS NOT NULL
+		RETURNING iif(state = 'pending', MIN(created_at + ?2, ?3), ?3)`, id, UploadWindow.Milliseconds(), due).Scan(&due)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 && s.noFiles(id) {
+	if err != nil && s.noFiles(id) {
 		var queued bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM file_cleanups WHERE id = ?)`, id).Scan(&queued); err != nil {
 			return false, err
 		}
 		return !queued, nil // nothing changed, so nothing to commit
 	}
-	if err := scheduleCleanup(ctx, tx, id, t); err != nil {
+	if err := scheduleCleanup(ctx, tx, id, time.UnixMilli(due)); err != nil {
 		return false, err
 	}
 	return false, tx.Commit()
@@ -288,11 +292,17 @@ func (s *SQLite) BurnRequest(ctx context.Context, id, manageToken string, now ti
 	if _, err := tx.ExecContext(ctx, `UPDATE requests SET state = 'burned', label = NULL, notify_email = '' WHERE id = ?`, id); err != nil {
 		return r, false, err
 	}
+	// A stalled upload's files were due at the end of its window, not only now.
+	due := ms(now)
+	err = tx.QueryRowContext(ctx, dueSince, id, due, UploadWindow.Milliseconds()).Scan(&due)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return r, false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL
 		WHERE id = ? AND eph_pub IS NOT NULL AND state IN ('pending', 'available')`, id); err != nil {
 		return r, false, err
 	}
-	if err := endDownloads(ctx, tx, id, now); err != nil {
+	if err := endDownloads(ctx, tx, id, time.UnixMilli(due)); err != nil {
 		return r, false, err
 	}
 	if err := tx.Commit(); err != nil {

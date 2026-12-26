@@ -126,6 +126,15 @@ func TestDueSecretsUsesIndexes(t *testing.T) {
 		if strings.Contains(p, "SCAN") || !strings.Contains(p, "secrets_live_expires_at") || !strings.Contains(p, "secrets_pending_created_at") {
 			t.Errorf("%s: plan does not use both partial indexes:\n%s", name, p)
 		}
+		rows.Close() // frees the one connection
+		var id, parent, unused int
+		var detail string
+		if err := s.db.QueryRow("EXPLAIN QUERY PLAN "+dueSince, "x", ms(t0), UploadWindow.Milliseconds()).Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(detail, "SEARCH") || !strings.Contains(detail, "(id=?)") {
+			t.Errorf("%s: dueSince plan = %s", name, detail)
+		}
 	}
 	check("without statistics")
 	if _, err := s.db.Exec("ANALYZE"); err != nil {

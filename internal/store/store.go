@@ -585,12 +585,15 @@ var errCommitted = errors.New("burn committed")
 // ReadFile copies a secret's encrypted file to w. For one-time secrets the file
 // and its tokens are deleted after a complete copy; a failed copy keeps both.
 // ErrFileCleanup means the copy succeeded and only deleting the file failed.
-func (s *SQLite) ReadFile(ctx context.Context, id, token string, w io.Writer, now time.Time) (err error) {
+// The token must be valid at the start; now is read again after the copy, as
+// the file is due for deletion from then, or from the token's end if earlier.
+func (s *SQLite) ReadFile(ctx context.Context, id, token string, w io.Writer, now func() time.Time) (err error) {
 	defer func() { err = hideID(id, err) }()
 	var oneTime bool
-	err = s.db.QueryRowContext(ctx, `SELECT s.one_time FROM downloads d JOIN secrets s ON s.id = d.secret_id
+	var tokenEnds int64
+	err = s.db.QueryRowContext(ctx, `SELECT s.one_time, d.expires_at FROM downloads d JOIN secrets s ON s.id = d.secret_id
 		WHERE d.token_hash = ? AND d.secret_id = ? AND d.expires_at > ? AND s.state IN ('available', 'opened')`,
-		hash([]byte(token)), id, ms(now)).Scan(&oneTime)
+		hash([]byte(token)), id, ms(now())).Scan(&oneTime, &tokenEnds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -611,12 +614,13 @@ func (s *SQLite) ReadFile(ctx context.Context, id, token string, w io.Writer, no
 	if !oneTime {
 		return nil
 	}
+	due := time.UnixMilli(min(ms(now()), tokenEnds))
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := endDownloads(ctx, tx, id, now); err != nil {
+	if err := endDownloads(ctx, tx, id, due); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -718,6 +722,11 @@ const dueSecrets = `SELECT id, eph_pub IS NOT NULL, one_time, has_file, expires_
 	UNION ALL
 	SELECT id, eph_pub IS NOT NULL, one_time, has_file, expires_at FROM secrets
 	WHERE state = 'pending' AND created_at <= ?2 AND expires_at > ?1`
+
+// dueSince selects when secret ?1 ended, if it has at ?2: at its expiry, or for
+// a pending upload after ?3 ms if that is earlier.
+const dueSince = `SELECT iif(state = 'pending', MIN(expires_at, created_at + ?3), expires_at) AS due
+	FROM secrets WHERE id = ?1 AND state IN ('pending', 'available') AND due <= ?2`
 
 const dropExpiredDownloads = `DELETE FROM downloads WHERE expires_at <= ?`
 
@@ -836,21 +845,21 @@ func (s *SQLite) expireSecrets(ctx context.Context, batch []dueSecret, now time.
 	defer tx.Rollback()
 	var ended []dueSecret
 	for _, d := range batch {
-		res, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'expired', meta = NULL, upload_hash = NULL, notify_email = ''
-			WHERE id = ?1 AND (state IN ('pending', 'available') AND expires_at <= ?2 OR state = 'pending' AND created_at <= ?3)`,
-			d.ID, ms(now), ms(now.Add(-UploadWindow)))
+		// Queued by when it ended, at its expiry or at the end of its upload
+		// window, it goes before cleanups that keep failing.
+		var due int64
+		err := tx.QueryRowContext(ctx, dueSince, d.ID, ms(now), UploadWindow.Milliseconds()).Scan(&due)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			continue
+		if _, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'expired', meta = NULL, upload_hash = NULL, notify_email = ''
+			WHERE id = ?`, d.ID); err != nil {
+			return nil, err
 		}
-		// Queued by expiry time, it goes before cleanups that keep failing.
-		due := now
-		if d.ExpiresAt.Before(now) {
-			due = d.ExpiresAt
-		}
-		if err := endDownloads(ctx, tx, d.ID, due); err != nil {
+		if err := endDownloads(ctx, tx, d.ID, time.UnixMilli(due)); err != nil {
 			return nil, err
 		}
 		ended = append(ended, d)

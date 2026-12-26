@@ -166,7 +166,7 @@ func TestOpenedFileSurvivesSecretExpiry(t *testing.T) {
 	}
 	last := t0.Add(DownloadTTL - time.Millisecond)
 	mustSweep(t, s, last)
-	if err := s.ReadFile(ctx, c.ID, o.DownloadToken, &failingWriter{n: 3}, last); err == nil {
+	if err := s.ReadFile(ctx, c.ID, o.DownloadToken, &failingWriter{n: 3}, at(last)); err == nil {
 		t.Fatal("ReadFile into failing writer succeeded")
 	}
 	mustSweep(t, s, last)

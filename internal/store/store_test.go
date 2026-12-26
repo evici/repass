@@ -220,9 +220,9 @@ func upload(t *testing.T, s *SQLite, c Created, parts ...string) {
 	}
 }
 
-func readFile(s *SQLite, id, token string, at time.Time) (string, error) {
+func readFile(s *SQLite, id, token string, now time.Time) (string, error) {
 	var buf bytes.Buffer
-	err := s.ReadFile(ctx, id, token, &buf, at)
+	err := s.ReadFile(ctx, id, token, &buf, at(now))
 	return buf.String(), err
 }
 
@@ -295,7 +295,7 @@ func TestOneTimeFileDeletedAfterFullRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReadFile(ctx, c.ID, o.DownloadToken, &failingWriter{}, t0); err == nil {
+	if err := s.ReadFile(ctx, c.ID, o.DownloadToken, &failingWriter{}, at(t0)); err == nil {
 		t.Fatal("ReadFile into failing writer succeeded")
 	}
 	if got, err := readFile(s, c.ID, o.DownloadToken, t0); err != nil || got != "helloworld" {

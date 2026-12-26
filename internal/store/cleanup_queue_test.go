@@ -335,7 +335,7 @@ func TestReadFileMarksCleanupFailure(t *testing.T) {
 	t.Run("copy", func(t *testing.T) {
 		s, dir, id, token := open(t)
 		block(t, dir, id)
-		if err := s.ReadFile(ctx, id, token, &failingWriter{n: 3}, t0); err == nil || errors.Is(err, ErrFileCleanup) {
+		if err := s.ReadFile(ctx, id, token, &failingWriter{n: 3}, at(t0)); err == nil || errors.Is(err, ErrFileCleanup) {
 			t.Fatalf("failed copy = %v", err)
 		}
 	})

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	env "repass/internal/envelope"
+	"repass/internal/store"
 )
 
 // maxPart is the largest part body the server accepts: 64 sealed chunks plus the stream header.
@@ -333,6 +334,37 @@ type writerFunc struct {
 }
 
 func (w writerFunc) Write(p []byte) (int, error) { return w.write(p) }
+
+// A slow one-time download that can't be deleted is overdue from its end, or
+// from the end of its token if that came first, not from its start.
+func TestCleanupAgeCountsFromDownloadEnd(t *testing.T) {
+	for _, tc := range []struct{ takes, eligible time.Duration }{
+		{5 * time.Minute, 5 * time.Minute},
+		{20 * time.Minute, store.DownloadTTL},
+	} {
+		t.Run(tc.takes.String(), func(t *testing.T) {
+			f := newFixture(t, defaultCfg)
+			id, _ := f.uploadedFile(t, 1000, true)
+			tok := f.downloadToken(t, id)
+			start := f.clock.now()
+			f.blockFiles(t, id)
+			captureLog(t)
+			w := writerFunc{httptest.NewRecorder(), func(p []byte) (int, error) {
+				f.clock.add(tc.takes)
+				return len(p), nil
+			}}
+			req := httptest.NewRequest("GET", "/api/secrets/"+id+"/file", nil)
+			req.Header.Set("Authorization", "Download "+tok)
+			f.h.ServeHTTP(w, req)
+			f.clock.add(time.Hour)
+			now := f.clock.now()
+			age, err := f.st.OldestCleanup(t.Context(), now)
+			if want := now.Sub(start.Add(tc.eligible)); err != nil || age != want {
+				t.Fatalf("age = %v, %v; want %v", age, err, want)
+			}
+		})
+	}
+}
 
 // A download that breaks off, or whose token can't be revoked, aborts the
 // connection and can be repeated.
