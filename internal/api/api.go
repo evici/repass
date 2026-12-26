@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"repass/internal/api/limits"
 	"repass/internal/auth"
 	env "repass/internal/envelope"
 	"repass/internal/events"
@@ -27,16 +28,15 @@ type Store interface {
 	Status(ctx context.Context, id, statusToken string, now time.Time) (store.Status, error)
 	Burn(ctx context.Context, id, statusToken string, now time.Time) (store.Status, bool, error)
 	AppendPart(ctx context.Context, id, token string, part int, r io.Reader, now time.Time) error
-	CompleteUpload(ctx context.Context, id, token string, now time.Time) error
-	ReadFile(ctx context.Context, id, token string, w io.Writer, now time.Time) error
+	CompleteUpload(ctx context.Context, id, token string, now func() time.Time) (store.Completed, error)
+	ReadFile(ctx context.Context, id, token string, w io.Writer, now func() time.Time) error
 
 	CreateRequest(ctx context.Context, nr store.NewRequest, now time.Time) (store.CreatedRequest, error)
 	RequestInfo(ctx context.Context, id string, now time.Time) (store.Request, error)
 	RequestStatus(ctx context.Context, id, manageToken string, now time.Time) (store.Request, error)
-	Respond(ctx context.Context, id string, proof []byte, ns store.NewSecret, now time.Time) (string, time.Time, error)
+	Respond(ctx context.Context, id string, proof []byte, ns store.NewSecret, now func() time.Time) (store.Answered, error)
 	OpenRequest(ctx context.Context, id, manageToken string, keyVerifier, verifier []byte, now time.Time) (store.Opened, error)
 	BurnRequest(ctx context.Context, id, manageToken string, now time.Time) (store.Request, bool, error)
-	TakeAnswerNotify(ctx context.Context, id string) (string, error)
 }
 
 type Config struct {
@@ -47,9 +47,12 @@ type Config struct {
 	RequireAuth       bool               // creating needs a login session or an API token
 	Login             bool               // OIDC login is configured
 	Emit              func(events.Event) // receives audit events; nil drops them
-	// Notify emails a creator who opted in (secret.opened, request.answered).
+	// Notify emails a creator who opted in: secret.opened, or request.answered
+	// once the answer is ready (with or without ReadyEvents).
 	// nil disables notifications, and then notify in a create is ignored.
 	Notify func(to string, e events.Event)
+	// ReadyEvents also emits request.ready, once a request's answer can be opened.
+	ReadyEvents bool
 }
 
 const (
@@ -59,8 +62,6 @@ const (
 	maxMetaFlags = 0x01        // password
 	verifierSize = 32
 
-	// maxPartBytes bounds one upload part: 64 sealed chunks plus the stream header.
-	maxPartBytes = 64*(env.ChunkSize+16) + 8
 	// partReadTimeout replaces the server's whole-request read timeout for a part body.
 	partReadTimeout = 5 * time.Minute
 )
@@ -195,23 +196,21 @@ func (a *api) notifyEmail(r *http.Request, want bool) string {
 	return auth.LoginEmail(r.Context())
 }
 
-// notify emails to (if set) that the event name happened to id now.
+// notify emails to (if set) that the event name happened to id now. An address
+// stored before notifications were turned off is dropped.
 func (a *api) notify(to, name, id string) {
-	if to != "" {
+	if to != "" && a.cfg.Notify != nil {
 		a.cfg.Notify(to, events.Event{TS: a.now(), Event: name, IDHash: events.IDHash(id)})
 	}
 }
 
-// notifyAnswer emails the requester, if they asked, once id's answer is available.
-func (a *api) notifyAnswer(r *http.Request, id string) {
-	if a.cfg.Notify == nil {
-		return
+// answerReady reports that id's answer can now be opened, and emails the
+// requester if they asked. The store reports this once per request.
+func (a *api) answerReady(r *http.Request, id string, hasFile bool, expires time.Time, email string) {
+	if a.cfg.ReadyEvents {
+		a.emit(r, events.RequestReady, id, events.Event{HasFile: &hasFile, ExpiresAt: &expires})
 	}
-	to, err := a.st.TakeAnswerNotify(r.Context(), id)
-	if err != nil {
-		log.Printf("api: notify: %v", err)
-	}
-	a.notify(to, events.RequestAnswered, id)
+	a.notify(email, events.RequestAnswered, id)
 }
 
 // gate enforces the create-gate (RequireAuth). On refusal it writes 401 and returns false.
@@ -270,7 +269,7 @@ func (a *api) createSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.emit(r, events.SecretCreated, c.ID, events.Event{OneTime: new(ns.OneTime), HasFile: new(ns.HasFile), ExpiresAt: new(ns.ExpiresAt)})
-	resp := map[string]string{"id": c.ID, "status_token": c.StatusToken}
+	resp := map[string]string{"id": c.ID, "status_token": c.StatusToken, "expires_at": rfc3339(ns.ExpiresAt)}
 	if c.UploadToken != "" {
 		resp["upload_token"] = c.UploadToken
 	}
@@ -478,7 +477,7 @@ func (a *api) uploadPart(w http.ResponseWriter, r *http.Request) {
 	// A part is up to 4 MiB; the server's ReadTimeout is sized for small JSON bodies.
 	// Not every ResponseWriter supports deadlines; then the server default stays.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(partReadTimeout))
-	body := http.MaxBytesReader(w, r.Body, maxPartBytes)
+	body := http.MaxBytesReader(w, r.Body, limits.MaxPartBytes())
 	err = a.st.AppendPart(r.Context(), r.PathValue("id"), authToken(r, "Upload"), part, body, a.now())
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
@@ -494,11 +493,14 @@ func (a *api) uploadPart(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) completeUpload(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := a.st.CompleteUpload(r.Context(), id, authToken(r, "Upload"), a.now()); err != nil {
+	c, err := a.st.CompleteUpload(r.Context(), id, authToken(r, "Upload"), a.now)
+	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	a.notifyAnswer(r, id) // a file answer is answered once its upload is complete
+	if c.AnswerReady {
+		a.answerReady(r, id, true, c.ExpiresAt, c.NotifyEmail)
+	}
 	noContent(w)
 }
 
@@ -521,9 +523,12 @@ func (fw *fileWriter) Write(p []byte) (int, error) {
 // downloadFile streams a secret's encrypted file to the holder of a download token.
 func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) {
 	fw := &fileWriter{w: w}
-	err := a.st.ReadFile(r.Context(), r.PathValue("id"), authToken(r, "Download"), fw, a.now())
+	err := a.st.ReadFile(r.Context(), r.PathValue("id"), authToken(r, "Download"), fw, a.now)
 	switch {
 	case err == nil:
+	case errors.Is(err, store.ErrFileCleanup):
+		// The client has the whole file; the sweeper retries the deletion.
+		log.Printf("api: download: %v", err)
 	case !fw.started:
 		writeStoreError(w, err)
 	default:

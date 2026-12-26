@@ -60,6 +60,7 @@ test('R12: only a logged-in creator is offered email notification', async ({ pag
     });
 
     await page.getByLabel('Secret', { exact: true }).fill('hunter2');
+    await page.locator('summary').click();
     await page.getByLabel("Email me when it's opened").click();
     await page.getByRole('button', { name: 'Create secret link' }).click();
     await expect(page.getByLabel('Link', { exact: true })).toBeVisible();

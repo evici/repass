@@ -2,6 +2,7 @@ package store
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -36,62 +37,72 @@ func TestOpenWithoutNotifyHasNoEmail(t *testing.T) {
 	}
 }
 
-func TestTakeAnswerNotify(t *testing.T) {
-	s, _ := openStore(t)
-	newNotifyReq := func() CreatedRequest {
-		c, err := s.CreateRequest(ctx, NewRequest{Proof: []byte("proof"), ExpiresAt: t0.Add(time.Hour), NotifyEmail: "r@example.com"}, t0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	take := func(id string) string {
-		t.Helper()
-		email, err := s.TakeAnswerNotify(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return email
-	}
-
-	// Unanswered: nothing yet.
-	r := newNotifyReq()
-	if got := take(r.ID); got != "" {
-		t.Fatalf("unanswered = %q", got)
-	}
-	// Text answer: once.
-	answer(t, s, r.ID, false)
-	if got := take(r.ID); got != "r@example.com" {
-		t.Fatalf("answered = %q", got)
-	}
-	if got := take(r.ID); got != "" {
-		t.Fatalf("second take = %q", got)
-	}
-
-	// File answer: only after the upload completes.
-	f := newNotifyReq()
-	ns := NewSecret{Meta: []byte("m"), Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: true, FileSize: 1}
-	tok, _, err := s.Respond(ctx, f.ID, []byte("proof"), ns, t0)
+func newNotifyReq(t *testing.T, s *SQLite) CreatedRequest {
+	t.Helper()
+	c, err := s.CreateRequest(ctx, NewRequest{Proof: []byte("proof"), ExpiresAt: t0.Add(time.Hour), NotifyEmail: "r@example.com"}, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := take(f.ID); got != "" {
-		t.Fatalf("pending file answer = %q", got)
-	}
-	if err := s.AppendPart(ctx, f.ID, tok, 0, strings.NewReader("x"), t0); err != nil {
+	return c
+}
+
+func appendX(t *testing.T, s *SQLite, c Created) {
+	t.Helper()
+	if err := s.AppendPart(ctx, c.ID, c.UploadToken, 0, strings.NewReader("x"), t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CompleteUpload(ctx, f.ID, tok, t0); err != nil {
-		t.Fatal(err)
-	}
-	if got := take(f.ID); got != "r@example.com" {
-		t.Fatalf("completed file answer = %q", got)
+}
+
+// The requester's email is handed over by the one call that makes the answer ready.
+func TestAnswerHandsOverNotifyEmailOnce(t *testing.T) {
+	s, _ := openStore(t)
+	r := newNotifyReq(t, s)
+	ns := NewSecret{Meta: []byte("m"), Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph")}
+	a, err := s.Respond(ctx, r.ID, []byte("proof"), ns, at(t0))
+	if err != nil || a.UploadToken != "" || a.NotifyEmail != "r@example.com" || !a.ExpiresAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("text answer = %+v, %v", a, err)
 	}
 
-	// A plain secret's id has no request.
-	c := create(t, s, NewSecret{Meta: []byte("m"), NotifyEmail: "a@example.com"})
-	if got := take(c.ID); got != "" {
-		t.Fatalf("plain secret = %q", got)
+	f := newNotifyReq(t, s)
+	ns.HasFile, ns.FileSize = true, 1
+	if a, err = s.Respond(ctx, f.ID, []byte("proof"), ns, at(t0)); err != nil || a.UploadToken == "" || a.NotifyEmail != "" {
+		t.Fatalf("pending file answer = %+v, %v", a, err)
+	}
+	appendX(t, s, Created{ID: f.ID, UploadToken: a.UploadToken})
+	got := make([]Completed, 8)
+	var wg sync.WaitGroup
+	for i := range got {
+		wg.Go(func() {
+			var err error
+			if got[i], err = s.CompleteUpload(ctx, f.ID, a.UploadToken, at(t0)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	ready := 0
+	for _, c := range got {
+		if c.AnswerReady {
+			ready++
+			if c.NotifyEmail != "r@example.com" || !c.ExpiresAt.Equal(t0.Add(time.Hour)) {
+				t.Errorf("ready = %+v", c)
+			}
+		} else if c != (Completed{}) {
+			t.Errorf("repeated complete = %+v", c)
+		}
+	}
+	if ready != 1 {
+		t.Errorf("%d completes made the answer ready, want 1", ready)
+	}
+
+	// A plain secret keeps its email for the first open.
+	c := create(t, s, NewSecret{Meta: []byte("m"), HasFile: true, FileSize: 1, NotifyEmail: "a@example.com"})
+	appendX(t, s, c)
+	if got, err := s.CompleteUpload(ctx, c.ID, c.UploadToken, at(t0)); err != nil || got != (Completed{}) {
+		t.Fatalf("plain file = %+v, %v", got, err)
+	}
+	if o, err := s.OpenSecret(ctx, c.ID, kver, ver, t0); err != nil || o.NotifyEmail != "a@example.com" {
+		t.Fatalf("open = %q, %v", o.NotifyEmail, err)
 	}
 }
 
@@ -107,14 +118,7 @@ func TestBurnAndExpiryClearNotifyEmail(t *testing.T) {
 	for range MaxFailedAttempts {
 		s.OpenSecret(ctx, attempts.ID, kver, []byte("wrong-verifier-0123456789abcdef0"), t0)
 	}
-	mk := func() CreatedRequest {
-		c, err := s.CreateRequest(ctx, NewRequest{Proof: []byte("proof"), ExpiresAt: t0.Add(time.Hour), NotifyEmail: "r@example.com"}, t0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	rb, re := mk(), mk()
+	rb, re := newNotifyReq(t, s), newNotifyReq(t, s)
 	if _, _, err := s.BurnRequest(ctx, rb.ID, rb.ManageToken, t0); err != nil {
 		t.Fatal(err)
 	}

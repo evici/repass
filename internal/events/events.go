@@ -21,7 +21,8 @@ const (
 	SecretBurned    = "secret.burned" // Reason: creator or attempts
 	SecretExpired   = "secret.expired"
 	RequestCreated  = "request.created"
-	RequestAnswered = "request.answered"
+	RequestAnswered = "request.answered" // an answer was submitted; its file may still be uploading
+	RequestReady    = "request.ready"    // the answer can be opened; opt-in (api.Config.ReadyEvents)
 	RequestOpened   = "request.opened"
 	RequestBurned   = "request.burned" // Reason: creator or attempts
 	RequestExpired  = "request.expired"

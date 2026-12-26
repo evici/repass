@@ -96,14 +96,14 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 | Method & path | Auth | Purpose |
 |---|---|---|
 | `GET /api/config` | none | Limits, expiry presets, custom-expiry policy, enabled features, and `auth: {required, login, user, notify}`: `login` is true when OIDC is configured; `user` is the caller's login email or API token name, else null; `notify` is true when the caller has a login session and an SMTP relay is set |
-| `POST /api/secrets` | create-gate | `{expires_in, one_time, meta, verifier, key_verifier, file_size?, notify?}` → `201 {id, status_token, upload_token?}`. `expires_in` is in seconds; `one_time` defaults to true |
-| `PUT /api/secrets/{id}/file/{part}` | `Authorization: Upload <token>` | Append the next sequential part (≤ 4 MiB + overhead) |
+| `POST /api/secrets` | create-gate | `{expires_in, one_time, meta, verifier, key_verifier, file_size?, notify?}` → `201 {id, status_token, expires_at, upload_token?}`. `expires_in` is in seconds; `one_time` defaults to true |
+| `PUT /api/secrets/{id}/file/{part}` | `Authorization: Upload <token>` | Append the next sequential part, at most 4,195,336 bytes (64 sealed chunks plus the stream header) |
 | `POST /api/secrets/{id}/file/complete` | Upload token | Seals the upload; the declared size must match |
 | `POST /api/secrets/{id}/open` | `{key_verifier, verifier}` | → `{meta, one_time, file_size?, download_token?}`; consumes one-time secrets |
 | `GET /api/secrets/{id}/file` | `Authorization: Download <token>` | Streams the ciphertext file |
 | `GET /api/secrets/{id}/status` | `X-Status-Token` | `{state, created_at, expires_at, opened_at, open_count, one_time, has_file, failed_attempts, burn_reason?}`. Times are RFC 3339 UTC; `opened_at` is null until the first open; `burn_reason` is `creator` or `attempts` once burned |
 | `DELETE /api/secrets/{id}` | `X-Status-Token` | Burn → `204`. Idempotent: an opened, expired, or already burned secret is left as is and still returns `204` |
-| `POST /api/requests` | create-gate | `{expires_in, respond_proof, label?, notify?}` → `201 {id, manage_token}` |
+| `POST /api/requests` | create-gate | `{expires_in, respond_proof, label?, notify?}` → `201 {id, manage_token, expires_at}` |
 | `GET /api/requests/{id}` | none | `{label?, expires_at, state}` for the responder; `404` once burned or expired |
 | `POST /api/requests/{id}/response` | `respond_proof` in body | `{respond_proof, eph_pub, meta, verifier, key_verifier, file_size?}` → `201 {upload_token?}`. Accepted once (`409 already_answered`); a wrong proof is `404`. A file answer is uploaded through `/api/secrets/{id}/file/*` under the request id, and an answer whose upload never completed is replaced by the next one |
 | `POST /api/requests/{id}/open` | `X-Manage-Token` + `{key_verifier, verifier}` | Same response as secret open, plus `eph_pub`; consumes the answer. The file downloads through `GET /api/secrets/{id}/file` |
@@ -113,6 +113,7 @@ All endpoints are JSON unless noted. Error bodies are `{"error": "<code>"}`.
 | `GET /healthz` | none | Liveness |
 | `GET /metrics` | none, served only on `--metrics-address` | Prometheus |
 
+- **expires_at:** RFC 3339 UTC in whole seconds, rounded down, the same as status shows. The server starts counting when it accepts the create, before any upload. Older servers don't return it from a create; the web client then estimates it from the device's clock and marks it as approximate.
 - **create-gate:** open to anyone unless `--require-auth` is set. With it, creating needs a session cookie or `Authorization: Bearer <api-token>`; an anonymous create gets `401 auth_required`. A wrong bearer token gets `401 invalid_token` on any API call, with or without `--require-auth`.
 - **Responding to a request** never requires auth.
 - **notify:** `true` in a create asks for an email to the creator's login email on the secret's first open, or when the request's answer is available (a file answer once its upload completes). It is ignored without a login session or without `--smtp-host`.
@@ -143,6 +144,7 @@ Each requirement lists its scenarios. The acceptance oracle for each is an autom
 - R4.1 Presets are 1h, 1d, and 1w. Custom values from 60s up to `--max-expiry` (default 30d) are accepted when `--allow-custom-expiry` is set (default true). Values outside that range return `400`.
 - R4.2 After `expires_at`, open returns `404` and status reports `expired`.
 - R4.3 The sweeper removes payloads and files of expired secrets within 2 minutes. Tombstones are hard-deleted 24h after expiry, after which status returns `404`.
+- R4.4 File deletions are queued in the database, so failed ones are retried, also after a restart or once the tombstone is gone. The sweeper runs every minute. If the deletion right after a burn or full download fails, the next sweep may retry it at once; after a failed try from the queue, the next is at least 50 seconds later. One run tries at most 10,000 deletions, and further runs follow without waiting for the next minute. A one-time file opened before expiry is kept until its download grant ends (R8.5), even past `expires_at`.
 
 **R5 Optional password.**
 - R5.1 With a password, the correct password decrypts.
@@ -152,6 +154,7 @@ Each requirement lists its scenarios. The acceptance oracle for each is an autom
 **R6 Link/key split.**
 - R6.1 In split mode the UI shows the link and key separately. Opening the bare link prompts for the key, and the correct key decrypts.
 - R6.2 A wrong key returns `403 wrong_key`, does not consume the secret, and does not count toward the R5.2 limit. Someone holding only the bare link can therefore tell (403 vs 404) whether a secret is still unopened, but cannot burn it.
+- R6.3 The create form folds the password, split, and email options away. A summary names the ones that are on, never the password or the email address.
 
 **R7 Reveal gate.** Loading `/s/<id>` makes no request to `/open` until the recipient clicks Reveal. A link-preview bot that GETs the page does not consume the secret.
 
@@ -160,21 +163,22 @@ Each requirement lists its scenarios. The acceptance oracle for each is an autom
 - R8.2 A file larger than `--max-file-bytes` (default 100 MiB) returns `413` at create time, or as soon as the uploaded parts exceed the declared size.
 - R8.3 A part sent out of sequence returns `409`. Calling complete with a size mismatch returns `400`.
 - R8.4 A pending upload is not openable. An upload not completed within 1h is swept.
-- R8.5 One-time file: open issues a download token valid for 15 min. The file is deleted after one full download or when the token expires, whichever comes first.
-- R8.6 Tampered, truncated, or reordered ciphertext makes client decryption fail with an error, never partial output.
+- R8.5 One-time file: open consumes the secret and issues a download token valid for 15 min. The file is deleted once the server has sent all of it or when the token expires, whichever comes first (R4.4 covers failed deletions). An interrupted transfer can be retried with the same token. `opened` means neither that the file was transferred nor that the recipient saved it.
+- R8.6 Tampered, truncated, or reordered ciphertext makes client decryption fail with an error, never partial output. The one exception is opt-in: `repass get -o - --stream` writes each chunk to stdout once that chunk is authenticated, so a later failure leaves partial output and a non-zero exit status. Separately, an error while writing verified output can leave part of it (R15.2).
 - R8.7 Encryption and decryption run in a Web Worker. Encrypting a 100 MiB file adds no more than 32 MiB to the worker's peak memory beyond the file's Blob. Password derivation runs in its own short-lived worker and is excluded from this budget.
 
 **R9 Status page and burn.**
-- R9.1 The status link shows the state, created and expiry times, opened time, open count, wrong-password attempts, and why a secret was burned. It refreshes on load, when the tab becomes visible, and on demand. The token stays in the fragment, so the page can be bookmarked, and reaches the server only in a header.
+- R9.1 The status link shows the state, created and expiry times, opened time, open count, wrong-password attempts, and why a secret was burned. It refreshes on load, when the tab becomes visible, and on demand; the request inbox does the same. After a burn, the earlier state and activity are hidden until a new read succeeds. The token stays in the fragment, so the page can be bookmarked, and reaches the server only in a header.
 - R9.2 Burn removes the payload. A later open returns `404` and status reports `burned`.
 - R9.3 A wrong or missing status token returns `404`.
 
 **R10 Secret requests.**
 - R10.1 The requester creates a request with an optional label and receives the responder and inbox links.
-- R10.2 The responder sees the decrypted label and submits text or a file. A second submission returns `409`.
-- R10.3 The inbox shows the state. Once answered, it decrypts and displays or downloads the answer, which is then consumed.
+- R10.2 The responder sees the decrypted label and submits text or a file. Once the request is answered (text at once, a file when its upload completes), another submission returns `409`. Until then, a new submission replaces an answer whose upload is pending or abandoned.
+- R10.3 The inbox shows the state. Once the request is answered, the requester can open the answer. The server consumes it on open, before the inbox decrypts and displays or downloads it, so a failed decryption doesn't bring it back. An answer's file stays downloadable under the grant from that open (R8.5).
 - R10.4 The server cannot read the label: it stores ciphertext only, and the key derives from `req_pub`, which it never sees.
 - R10.5 An expired or burned request rejects responses with `404`.
+- R10.6 The `request.answered` event means an answer was submitted; its file may still be uploading, and a replaced answer emits it again. With `--request-ready-events` (default off), `request.ready` is also emitted when the answer can first be opened, at most once per request. See [docs/lifecycle.md](docs/lifecycle.md).
 
 **R11 Auth.**
 - R11.1 Without `--require-auth`, creating needs no login.
@@ -184,9 +188,10 @@ Each requirement lists its scenarios. The acceptance oracle for each is an autom
 - R11.5 API tokens are given as `--api-token name:secret,…`, compared in constant time, and the token name is recorded as the actor. Each secret is unique and at least 32 characters; wrong tokens aren't rate-limited, so they must be unguessable.
 
 **R12 Notifications.**
-- R12.1 A logged-in creator who opted in receives an email when the secret is opened (the first open only) or the request is answered. The email contains the id_hash and time only.
+- R12.1 For a logged-in creator who opted in, an email is queued when the secret is opened (the first open only) or the request's answer is ready, not before and with or without `--request-ready-events`. Delivery is best effort (R12.4). The email contains the id_hash and time only.
 - R12.2 Anonymous creators cannot opt in: the API ignores `notify` without a session.
-- R12.3 When `--webhook-url` is set, every event (subject to the R14.2 `auth.denied` cap) is POSTed with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Failed deliveries are retried 3 times with backoff. The queue is in memory and is lost on restart, which is documented.
+- R12.3 When `--webhook-url` is set, every event (subject to the R14.2 `auth.denied` cap) is offered to the webhook queue and POSTed with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Delivery is best effort (R12.4).
+- R12.4 Webhook and email delivery is not guaranteed. Each has its own in-memory queue, with room for 1,000 waiting items plus one being delivered; new items are dropped while it is full. A failed delivery is retried up to 3 times, after 1, 10, and 60 seconds, then given up. A restart loses whatever is pending, which is documented.
 
 **R13 Audit log.** Every create, open, burn, expire, request event, login, logout, and auth denial (subject to the R14.2 cap) emits one JSON line to stdout or to `--audit-log`, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at`, plus `reason` for burns (`creator`, `attempts`) and auth denials. No raw ids, tokens, or ciphertext appear.
 
@@ -195,12 +200,16 @@ Each requirement lists its scenarios. The acceptance oracle for each is an autom
 - R14.2 Security headers are set: CSP `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; …`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `frame-ancestors 'none'`, `Strict-Transport-Security: max-age=31536000`, `Cross-Origin-Resource-Policy: same-origin`, and a `Permissions-Policy` that denies camera, microphone, geolocation, payment, and USB. The SPA shell is `Cache-Control: no-store`; hashed files under `/assets/` are cached as immutable. `auth.denied` events reach the audit log and webhook at most in a burst of 10 per client IP, then 10 a minute; metrics count every one.
 - R14.3 TLS works either from `--tls-cert`/`--tls-key` or from ACME autocert (`--acme-domain`, `--acme-email`), with its cache in the data dir.
 - R14.4 Every flag has an env var: `REPASS_` followed by the flag name in upper case with `-` replaced by `_`.
-- R14.5 `/metrics` exposes counters for secrets created, opened, burned, and expired, plus request latency.
+- R14.5 `/metrics` exposes counters for secrets created, opened, burned, and expired, plus request latency. It also exposes counters for the other audit events, failed cleanup runs, how long the oldest file deletion is overdue, and, for each configured queue (webhook, email), deliveries sent, retried, failed, and dropped, plus the age of the oldest pending one.
 - R14.6 The distroless Docker image runs as non-root, with a single `/data` volume.
+- R14.7 At startup the server logs its effective policy as switches and numbers, and warns about valid but risky settings: creation or login open to more people than probably meant, missing HTTPS, an HTTPS public URL without trusted proxies, very broad proxy ranges, and a metrics address that may be public. Neither shows configured names, addresses, URLs, or paths.
 
 **R15 CLI.**
-- R15.1 `repass send [FILE|-] [--expiry 1d] [--keep] [--password] [--split]` prints the link (and key in split mode). Without FILE it reads text from stdin.
-- R15.2 `repass get <url> [--key K] [--password] [-o PATH]` prints the text or writes the file.
+- R15.1 `repass send [FILE|-] [--expiry 1d] [--keep] [--password] [--split] [--status-file PATH | --no-status]` prints the link (and key in split mode). Without FILE it reads text from stdin. The private status link goes to stderr, to a new file (mode 0600), or nowhere.
+- R15.2 `repass get <url|-> [--key K] [--password] [-o PATH] [--stream]` prints the text or writes the file. `-` reads the link from stdin.
+  - A file is written to its path or to stdout only once all of it is verified. For stdout the ciphertext is first stored in a private local temporary file. `--stream` skips this and is accepted only with `-o -`.
+  - Writing to stdout isn't atomic: an error can leave partial output and gives a non-zero exit status.
+  - Without `-o`, the sender's file name is used and never overwrites a file. If it is taken or unsafe, the CLI asks for another at a terminal and otherwise fails, after the link was opened. An explicit `-o PATH` replaces an existing file.
 - R15.3 Its output is interoperable with the web UI in both directions. It is configured with `REPASS_URL` and `REPASS_TOKEN`.
 
 **R16 i18n.** Every user-visible string in the UI comes from `en.json`, with a German translation in `de.json`. The UI uses the first of the browser's preferred languages it has, else English. A lint check fails on string literals in JSX text.

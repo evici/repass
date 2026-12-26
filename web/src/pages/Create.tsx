@@ -1,8 +1,9 @@
-import { type FormEvent, type KeyboardEvent, useEffect, useState } from 'react';
+import { ChevronDownIcon } from 'lucide-react';
+import { type FormEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ApiError, type Config, getConfig } from '@/api';
+import { ApiError } from '@/api';
 import { LoginRequired } from '@/auth/LoginRequired';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { ErrorAlert, LoadError } from '@/components/LoadError';
 import { Button } from '@/components/ui/button';
 import {
     Card,
@@ -20,7 +21,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { FileDrop } from '@/components/FileDrop';
 import { SecretInput } from '@/components/SecretInput';
 import { Progress } from '@/components/ui/progress';
+import { AccountChangedError, loadConfig, useConfig, useNotifyChoice } from '@/config';
+import { errorKey } from '@/lib/errors';
 import { formatBytes } from '@/lib/format';
+import { useSubmitOnCtrlEnter } from '@/lib/submitOnCtrlEnter';
+import { useFormError } from '@/lib/useFormError';
+import { useKeepFocus } from '@/lib/useKeepFocus';
 import { type CreatedSecret, createSecret, metaFits } from '@/secrets';
 import { Created } from './Created';
 
@@ -28,21 +34,9 @@ const DEFAULT_EXPIRY = 86400;
 const UNITS = [60, 3600, 86400] as const;
 type Unit = (typeof UNITS)[number];
 
-/** Error message key for a failed create. */
-function errorKey(err: unknown) {
-    if (
-        err instanceof ApiError &&
-        ['too_large', 'invalid_expiry', 'network', 'auth_required'].includes(err.code)
-    ) {
-        return `errors.${err.code as 'too_large' | 'invalid_expiry' | 'network' | 'auth_required'}` as const;
-    }
-    return 'errors.generic' as const;
-}
-
 export function Create() {
     const { t, i18n } = useTranslation();
-    const [config, setConfig] = useState<Config | null>(null);
-    const [loadFailed, setLoadFailed] = useState(false);
+    const { config, error: configError } = useConfig();
     const [text, setText] = useState('');
     const [file, setFile] = useState<File>();
     const [progress, setProgress] = useState<number | null>(null); // upload fraction while a file is sent
@@ -52,19 +46,16 @@ export function Create() {
     const [oneTime, setOneTime] = useState(true);
     const [password, setPassword] = useState('');
     const [split, setSplit] = useState(false);
-    const [notify, setNotify] = useState(false);
+    const { offered, notify, setNotify, withNotify } = useNotifyChoice(config?.auth);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+    const { error, fail, clear, clearAboutFile, describe } = useFormError();
     const [created, setCreated] = useState<{
         secret: CreatedSecret;
         split: boolean;
         oneTime: boolean;
-        expiresAt: number;
     } | null>(null);
-
-    useEffect(() => {
-        getConfig().then(setConfig, () => setLoadFailed(true));
-    }, []);
+    useKeepFocus(busy);
+    const onKeyDown = useSubmitOnCtrlEnter();
 
     if (created) {
         return (
@@ -79,15 +70,14 @@ export function Create() {
             />
         );
     }
-    if (loadFailed) {
-        return (
-            <Alert variant="destructive">
-                <AlertDescription>{t('errors.network')}</AlertDescription>
-            </Alert>
-        );
+    if (!config) {
+        if (configError)
+            return <LoadError message={t(errorKey(configError))} onRefresh={loadConfig} />;
+        return <p className="text-center text-muted-foreground">{t('common.loading')}</p>;
     }
-    if (!config) return <p className="text-center text-muted-foreground">{t('common.loading')}</p>;
-    if (config.auth.required && !config.auth.user) return <LoginRequired auth={config.auth} />;
+    // Signing out in another tab must not discard what was already entered here.
+    if (config.auth.required && !config.auth.user && text === '' && !file)
+        return <LoginRequired auth={config.auth} />;
 
     const fmt = (secs: number) =>
         secs % 86400 === 0
@@ -96,54 +86,74 @@ export function Create() {
               ? t('duration.hours', { count: secs / 3600 })
               : t('duration.minutes', { count: Math.round(secs / 60) });
 
+    // Names the choices only, never the password or the email address.
+    const activeOptions = [
+        password !== '' && t('create.optionPassword'),
+        split && t('create.optionSplit'),
+        notify && t('create.optionNotify'),
+    ].filter(Boolean);
+
     const submit = async (e: FormEvent) => {
         e.preventDefault();
         if (busy) return;
-        setError('');
-        if (text === '' && !file) return setError(t('create.empty'));
+        clear();
+        if (text === '' && !file) return fail(t('create.empty'), 'secret', true);
         if (file && file.size > config.max_file_bytes) {
-            return setError(
+            return fail(
                 t('create.fileTooLarge', {
                     max: formatBytes(config.max_file_bytes, i18n.language),
                 }),
+                'remove-file',
+                true,
             );
         }
         if (!metaFits(text, file, config.max_text_bytes))
-            return setError(t(file ? 'create.noteTooLong' : 'create.tooLong'));
+            return fail(t(file ? 'create.noteTooLong' : 'create.tooLong'), 'secret', !!file);
         const expiresIn =
             expiry === 'custom' ? Math.round(Number(customAmount) * customUnit) : Number(expiry);
         if (
             expiry === 'custom' &&
             !(expiresIn >= config.min_expiry && expiresIn <= config.max_expiry)
         ) {
-            return setError(
+            return fail(
                 t('create.customRange', {
                     min: fmt(config.min_expiry),
                     max: fmt(config.max_expiry),
                 }),
+                'custom-amount',
             );
         }
         setBusy(true);
         try {
-            const secret = await createSecret({
-                text,
-                file,
-                password,
-                expiresIn,
-                oneTime,
-                notify: notify && config.auth.notify,
-                onProgress: setProgress,
-            });
-            setCreated({ secret, split, oneTime, expiresAt: Date.now() + expiresIn * 1000 });
+            const secret = await withNotify((notify) =>
+                createSecret({
+                    text,
+                    file,
+                    password,
+                    expiresIn,
+                    oneTime,
+                    notify,
+                    onProgress: setProgress,
+                }),
+            );
+            setCreated({ secret, split, oneTime });
         } catch (err) {
-            if (file && err instanceof ApiError && err.code === 'too_large') {
-                setError(
+            const code = err instanceof ApiError ? err.code : '';
+            if (code === 'auth_required') loadConfig(); // the login has ended
+            if (err instanceof AccountChangedError) {
+                fail(t('errors.account_changed'));
+            } else if (file && code === 'not_found') {
+                fail(t('create.uploadExpired'), undefined, true);
+            } else if (file && code === 'too_large') {
+                fail(
                     t('create.fileTooLarge', {
                         max: formatBytes(config.max_file_bytes, i18n.language),
                     }),
+                    'remove-file',
+                    true,
                 );
             } else {
-                setError(t(errorKey(err)));
+                fail(t(errorKey(err)));
             }
         } finally {
             setBusy(false);
@@ -151,15 +161,8 @@ export function Create() {
         }
     };
 
-    const submitOnCtrlEnter = (e: KeyboardEvent<HTMLFormElement>) => {
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            e.currentTarget.requestSubmit();
-        }
-    };
-
     return (
-        <form onSubmit={submit} onKeyDown={submitOnCtrlEnter} noValidate>
+        <form onSubmit={submit} onKeyDown={onKeyDown} noValidate>
             <fieldset disabled={busy} className="contents">
                 <Card>
                     <CardHeader>
@@ -181,12 +184,21 @@ export function Create() {
                                         ? t('create.notePlaceholder')
                                         : t('create.secretPlaceholder')
                                 }
-                                className="min-h-36 font-mono"
+                                className="min-h-28 font-mono sm:min-h-36"
                                 spellCheck={false}
                                 autoComplete="off"
+                                {...describe('secret')}
                             />
-                            <FileDrop file={file} onChange={setFile} />
-                            <p className="text-sm text-muted-foreground">
+                            <FileDrop
+                                file={file}
+                                onChange={(next) => {
+                                    clearAboutFile();
+                                    setFile(next);
+                                }}
+                                describedBy="file-hint"
+                                errorId={describe('remove-file')['aria-describedby']}
+                            />
+                            <p id="file-hint" className="text-sm text-muted-foreground">
                                 {t('create.fileLimit', {
                                     max: formatBytes(config.max_file_bytes, i18n.language),
                                 })}
@@ -218,6 +230,8 @@ export function Create() {
                                 {expiry === 'custom' && (
                                     <>
                                         <Input
+                                            id="custom-amount"
+                                            {...describe('custom-amount')}
                                             type="number"
                                             min={1}
                                             value={customAmount}
@@ -245,32 +259,66 @@ export function Create() {
                             <Label htmlFor="one-time">{t('create.oneTime')}</Label>
                         </div>
 
-                        <div className="grid gap-3">
-                            <Label htmlFor="password">{t('create.password')}</Label>
-                            <SecretInput
-                                id="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                            />
-                            <p className="text-sm text-muted-foreground">
-                                {t('create.passwordHint')}
-                            </p>
-                        </div>
+                        <details className="group rounded-lg border">
+                            <summary className="flex cursor-pointer list-none items-start gap-3 rounded-lg p-3 text-sm outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                                <ChevronDownIcon
+                                    className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-180"
+                                    aria-hidden
+                                />
+                                <span className="grid min-w-0 gap-1">
+                                    <span className="font-medium">
+                                        {t(offered ? 'create.optionsWithEmail' : 'create.options')}
+                                    </span>
+                                    {activeOptions.length > 0 && (
+                                        <span className="text-muted-foreground">
+                                            {t('create.optionsActive', {
+                                                options: activeOptions.join(', '),
+                                            })}
+                                        </span>
+                                    )}
+                                </span>
+                            </summary>
+                            <div className="grid gap-8 border-t p-3">
+                                <div className="grid gap-3">
+                                    <Label htmlFor="password">{t('create.password')}</Label>
+                                    <SecretInput
+                                        id="password"
+                                        value={password}
+                                        onChange={(e) => setPassword(e.target.value)}
+                                        {...describe('password', 'password-hint')}
+                                    />
+                                    <p id="password-hint" className="text-sm text-muted-foreground">
+                                        {t('create.passwordHint')}
+                                    </p>
+                                </div>
 
-                        <div className="grid gap-1">
-                            <div className="flex items-center gap-3">
-                                <Switch id="split" checked={split} onCheckedChange={setSplit} />
-                                <Label htmlFor="split">{t('create.split')}</Label>
-                            </div>
-                            <p className="text-sm text-muted-foreground">{t('create.splitHint')}</p>
-                        </div>
+                                <div className="grid gap-1">
+                                    <div className="flex items-center gap-3">
+                                        <Switch
+                                            id="split"
+                                            checked={split}
+                                            onCheckedChange={setSplit}
+                                            aria-describedby="split-hint"
+                                        />
+                                        <Label htmlFor="split">{t('create.split')}</Label>
+                                    </div>
+                                    <p id="split-hint" className="text-sm text-muted-foreground">
+                                        {t('create.splitHint')}
+                                    </p>
+                                </div>
 
-                        {config.auth.notify && (
-                            <div className="flex items-center gap-3">
-                                <Switch id="notify" checked={notify} onCheckedChange={setNotify} />
-                                <Label htmlFor="notify">{t('create.notify')}</Label>
+                                {offered && (
+                                    <div className="flex items-center gap-3">
+                                        <Switch
+                                            id="notify"
+                                            checked={notify}
+                                            onCheckedChange={setNotify}
+                                        />
+                                        <Label htmlFor="notify">{t('create.notify')}</Label>
+                                    </div>
+                                )}
                             </div>
-                        )}
+                        </details>
 
                         {progress !== null && (
                             <div className="grid gap-3">
@@ -284,11 +332,9 @@ export function Create() {
                             </div>
                         )}
 
-                        {error && (
-                            <Alert variant="destructive">
-                                <AlertDescription>{error}</AlertDescription>
-                            </Alert>
-                        )}
+                        <p className="text-sm text-muted-foreground">{t('create.trustHint')}</p>
+
+                        {error && <ErrorAlert {...error} />}
                     </CardContent>
                     <CardFooter className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs text-muted-foreground">

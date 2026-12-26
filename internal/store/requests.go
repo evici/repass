@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"os"
 	"time"
 )
 
@@ -49,6 +50,7 @@ type Request struct {
 	EphPub     []byte
 
 	proofHash, manageHash []byte
+	notifyEmail           string // cleared once the answer is ready
 }
 
 type queryer interface {
@@ -63,10 +65,10 @@ func loadRequest(ctx context.Context, db queryer, id string, now time.Time) (Req
 	var answered, opened sql.NullInt64
 	var hasFile sql.NullBool
 	var ephPub []byte
-	err := db.QueryRowContext(ctx, `SELECT r.state, r.label, r.proof_hash, r.manage_hash, r.created_at, r.expires_at,
+	err := db.QueryRowContext(ctx, `SELECT r.state, r.label, r.proof_hash, r.manage_hash, r.created_at, r.expires_at, r.notify_email,
 		s.state, s.created_at, s.opened_at, s.has_file, s.eph_pub
 		FROM requests r LEFT JOIN secrets s ON s.id = r.id AND s.eph_pub IS NOT NULL WHERE r.id = ?`, id).
-		Scan(&stored, &r.Label, &r.proofHash, &r.manageHash, &created, &expires,
+		Scan(&stored, &r.Label, &r.proofHash, &r.manageHash, &created, &expires, &r.notifyEmail,
 			&answerState, &answered, &opened, &hasFile, &ephPub)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Request{}, ErrNotFound
@@ -128,66 +130,137 @@ func requestWithToken(ctx context.Context, db queryer, id, manageToken string, n
 	return r, nil
 }
 
-// Respond stores the answer to an open request and returns its upload token
-// (empty unless it has a file) and expiry. ns.EphPub must be set; the answer is one-time
-// and expires with the request. An answer whose file upload is pending or was
-// abandoned is replaced, so a failed upload doesn't use up the request.
-func (s *SQLite) Respond(ctx context.Context, id string, proof []byte, ns NewSecret, now time.Time) (string, time.Time, error) {
+// Answered is an accepted answer. Without a file it is ready at once.
+type Answered struct {
+	UploadToken string // empty unless the answer has a file
+	ExpiresAt   time.Time
+	NotifyEmail string // the requester's email when the answer is ready and they asked to be told; else ""
+}
+
+// Respond stores the answer to an open request. ns.EphPub must be set; the
+// answer is one-time and expires with the request. An answer whose file upload
+// is pending or was abandoned is replaced, so a failed upload doesn't use up
+// the request. now is read again after every wait: the request must still be
+// open when the answer is stored.
+func (s *SQLite) Respond(ctx context.Context, id string, proof []byte, ns NewSecret, now func() time.Time) (Answered, error) {
 	defer s.lockUpload(id)()
+	// The old answer goes first, in its own transaction, so that no answer
+	// ever refers to files already deleted. The lock keeps others off id.
+	fresh, err := s.dropAnswer(ctx, id, proof, now)
+	if err != nil {
+		return Answered{}, err
+	}
+	if !fresh || ns.HasFile {
+		if err := s.removeFiles(id); err != nil {
+			return Answered{}, err
+		}
+		if err := s.syncDir(s.files); err != nil {
+			return Answered{}, err // the cleanup stays queued; a retry syncs again
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", time.Time{}, err
+		return Answered{}, err
 	}
 	defer tx.Rollback()
-	r, err := loadRequest(ctx, tx, id, now)
+	// The old answer's cleanup is done, and must not reach the new one's files.
+	// This write also takes the database's write lock, the last thing to wait for.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM file_cleanups WHERE id = ?`, id); err != nil {
+		return Answered{}, err
+	}
+	t := now()
+	r, err := openRequest(ctx, tx, id, proof, t) // it may have expired meanwhile
 	if err != nil {
-		return "", time.Time{}, err
+		return Answered{}, err
+	}
+	ns.OneTime, ns.ExpiresAt = true, r.ExpiresAt
+	c, err := insertSecret(ctx, tx, id, ns, t)
+	if err != nil {
+		return Answered{}, err
+	}
+	a := Answered{UploadToken: c.UploadToken, ExpiresAt: r.ExpiresAt}
+	if !ns.HasFile {
+		a.NotifyEmail = r.notifyEmail
+		if err := clearAnswerNotify(ctx, tx, id, a.NotifyEmail); err != nil {
+			return Answered{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Answered{}, err
+	}
+	return a, nil
+}
+
+// clearAnswerNotify forgets the requester's email (if any) in the transaction
+// that makes the answer ready, so that it is handed over at most once.
+func clearAnswerNotify(ctx context.Context, tx *sql.Tx, id, email string) error {
+	if email == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE requests SET notify_email = '' WHERE id = ?`, id)
+	return err
+}
+
+// openRequest loads a request that proof may still answer.
+func openRequest(ctx context.Context, db queryer, id string, proof []byte, now time.Time) (Request, error) {
+	r, err := loadRequest(ctx, db, id, now)
+	if err != nil {
+		return Request{}, err
 	}
 	if subtle.ConstantTimeCompare(r.proofHash, hash(proof)) != 1 {
-		return "", time.Time{}, ErrNotFound
+		return Request{}, ErrNotFound
 	}
 	switch r.State {
 	case "answered", "opened":
-		return "", time.Time{}, ErrAnswered
+		return Request{}, ErrAnswered
 	case "burned", "expired":
-		return "", time.Time{}, ErrNotFound
+		return Request{}, ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE id = ? AND eph_pub IS NOT NULL`, id); err != nil {
-		return "", time.Time{}, err
-	}
-	if err := s.removeFiles(id); err != nil {
-		return "", time.Time{}, err
-	}
-	ns.OneTime, ns.ExpiresAt = true, r.ExpiresAt
-	c, err := insertSecret(ctx, tx, id, ns, now)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return c.UploadToken, r.ExpiresAt, tx.Commit()
+	return r, nil
 }
 
-// TakeAnswerNotify returns the requester's notify email once the request's
-// answer is available, and clears it, so it is handed over at most once.
-// It returns "" for anything else, including a plain secret's id.
-func (s *SQLite) TakeAnswerNotify(ctx context.Context, id string) (string, error) {
+// dropAnswer deletes an open request's pending or abandoned answer, if any,
+// and queues the cleanup of its files. fresh means there was nothing to clean
+// up: no answer, no files, and no queued cleanup whose deletions may be unsynced.
+func (s *SQLite) dropAnswer(ctx context.Context, id string, proof []byte, now func() time.Time) (fresh bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	defer tx.Rollback()
-	var email string
-	err = tx.QueryRowContext(ctx, `SELECT r.notify_email FROM requests r JOIN secrets a ON a.id = r.id AND a.eph_pub IS NOT NULL
-		WHERE r.id = ? AND a.state = 'available'`, id).Scan(&email)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && email == "") {
-		return "", nil
+	t := now()
+	if _, err := openRequest(ctx, tx, id, proof, t); err != nil {
+		return false, err
 	}
-	if err != nil {
-		return "", err
+	// A stalled upload's files were due at the end of its window, not only now.
+	// The request is open, so its expiry can't have come first.
+	due := ms(t)
+	err = tx.QueryRowContext(ctx, `DELETE FROM secrets WHERE id = ?1 AND eph_pub IS NOT NULL
+		RETURNING iif(state = 'pending', MIN(created_at + ?2, ?3), ?3)`, id, UploadWindow.Milliseconds(), due).Scan(&due)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE requests SET notify_email = '' WHERE id = ?`, id); err != nil {
-		return "", err
+	if err != nil && s.noFiles(id) {
+		var queued bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM file_cleanups WHERE id = ?)`, id).Scan(&queued); err != nil {
+			return false, err
+		}
+		return !queued, nil // nothing changed, so nothing to commit
 	}
-	return email, tx.Commit()
+	if err := scheduleCleanup(ctx, tx, id, time.UnixMilli(due)); err != nil {
+		return false, err
+	}
+	return false, tx.Commit()
+}
+
+// noFiles reports whether id certainly has neither a stored nor a partial file.
+func (s *SQLite) noFiles(id string) bool {
+	for _, p := range []string{s.filePath(id), s.filePath(id) + ".part"} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	return true
 }
 
 // OpenRequest opens a request's answer for the holder of its manage token,
@@ -219,15 +292,21 @@ func (s *SQLite) BurnRequest(ctx context.Context, id, manageToken string, now ti
 	if _, err := tx.ExecContext(ctx, `UPDATE requests SET state = 'burned', label = NULL, notify_email = '' WHERE id = ?`, id); err != nil {
 		return r, false, err
 	}
+	// A stalled upload's files were due at the end of its window, not only now.
+	due := ms(now)
+	err = tx.QueryRowContext(ctx, dueSince, id, due, UploadWindow.Milliseconds()).Scan(&due)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return r, false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE secrets SET state = 'burned', burn_reason = 'creator', meta = NULL, upload_hash = NULL
 		WHERE id = ? AND eph_pub IS NOT NULL AND state IN ('pending', 'available')`, id); err != nil {
 		return r, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM downloads WHERE secret_id = ?`, id); err != nil {
+	if err := endDownloads(ctx, tx, id, time.UnixMilli(due)); err != nil {
 		return r, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return r, false, err
 	}
-	return r, true, s.removeFiles(id)
+	return r, true, s.removeLocked(ctx, id)
 }

@@ -22,9 +22,9 @@ export function Layout({ children }: { children: ReactNode }) {
                     <ThemeToggle />
                 </div>
             </header>
-            <div className="mt-8 mb-6 px-4 text-center sm:mt-10">
-                <h1 className="text-lg font-medium text-balance">{t('app.tagline')}</h1>
-                <nav className="mt-4 flex flex-wrap items-center justify-center gap-2 text-sm">
+            <div className="my-4 px-4 text-center sm:mt-10 sm:mb-6">
+                <h1 className="font-medium text-balance sm:text-lg">{t('app.tagline')}</h1>
+                <nav className="mt-3 flex flex-wrap items-center justify-center gap-2 text-sm sm:mt-4">
                     <NavLink href="/">{t('nav.share')}</NavLink>
                     <NavLink href="/r/new">{t('nav.request')}</NavLink>
                     <AuthBar />
