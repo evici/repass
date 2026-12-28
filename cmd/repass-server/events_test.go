@@ -217,3 +217,26 @@ func TestEmitterCapsLogNotMetrics(t *testing.T) {
 		t.Fatalf("logged %d, counted %d; want 10, 15", logged, counted)
 	}
 }
+
+// request.ready reaches the audit log only with --request-ready-events, and
+// request.answered is logged either way.
+func TestRequestReadyEventsFlag(t *testing.T) {
+	cfg, err := parseConfig(nil, env(map[string]string{"REPASS_REQUEST_READY_EVENTS": "true"}))
+	if err != nil || !cfg.api.ReadyEvents {
+		t.Fatalf("from the environment: %v, %v", cfg.api.ReadyEvents, err)
+	}
+	for want, flags := range map[int][]string{0: nil, 1: {"--request-ready-events"}} {
+		s := newStack(t, flags...)
+		_, r := s.do(t, "POST", "/api/requests", requestBody())
+		answer := secretBody()
+		delete(answer, "expires_in")
+		answer["respond_proof"], answer["eph_pub"] = bytesOf('p', 32), bytesOf('e', 32)
+		if resp, out := s.do(t, "POST", "/api/requests/"+r["id"].(string)+"/response", answer); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("respond = %d %v", resp.StatusCode, out)
+		}
+		log := s.audit.String()
+		if n := strings.Count(log, `"event":"request.ready"`); n != want || strings.Count(log, `"event":"request.answered"`) != 1 {
+			t.Errorf("flags %v: %d ready lines, want %d:\n%s", flags, n, want, log)
+		}
+	}
+}

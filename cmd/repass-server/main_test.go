@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"repass/internal/events"
 	"repass/internal/store"
 )
 
@@ -107,6 +110,117 @@ type countingSweeper struct{ n atomic.Int32 }
 func (s *countingSweeper) Sweep(context.Context, time.Time) ([]store.Expired, error) {
 	s.n.Add(1)
 	return nil, nil
+}
+
+func (s *countingSweeper) CleanUp(context.Context, time.Time) (bool, error) { return false, nil }
+
+// backlogSweeper expires one secret in its first Sweep and leaves a backlog
+// that takes that many CleanUp calls. onCleanUp, if set, runs in each call.
+type backlogSweeper struct {
+	backlog   int
+	onCleanUp func(call int) error
+	sweeps    int
+	cleanUps  []time.Time
+}
+
+func (s *backlogSweeper) Sweep(context.Context, time.Time) ([]store.Expired, error) {
+	if s.sweeps++; s.sweeps > 1 {
+		return nil, nil
+	}
+	return []store.Expired{{ID: "a"}}, errors.New("a stuck file")
+}
+
+func (s *backlogSweeper) CleanUp(_ context.Context, now time.Time) (bool, error) {
+	s.cleanUps = append(s.cleanUps, now)
+	if s.onCleanUp != nil {
+		if err := s.onCleanUp(len(s.cleanUps)); err != nil {
+			return false, err
+		}
+	}
+	s.backlog = max(s.backlog-1, 0)
+	return s.backlog > 0, nil
+}
+
+// A backlog is worked off after a single tick, with that tick's time, without
+// sweeping or emitting again.
+func TestSweeperContinuesBacklogBetweenTicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := &backlogSweeper{backlog: 5}
+		ticks := make(chan time.Time)
+		emitted := 0
+		go sweepOn(ctx, s, ticks, func(events.Event) { emitted++ })
+		now := time.Unix(1_800_000_000, 0)
+		ticks <- now
+		synctest.Wait() // idle again: no spinning
+		if s.sweeps != 1 || emitted != 1 || len(s.cleanUps) != 5 {
+			t.Fatalf("%d sweeps, %d events, %d cleanups; want 1, 1, 5", s.sweeps, emitted, len(s.cleanUps))
+		}
+		for _, at := range s.cleanUps {
+			if !at.Equal(now) {
+				t.Fatalf("cleanup at %v, want the tick's %v", at, now)
+			}
+		}
+		ticks <- now.Add(time.Minute)
+		synctest.Wait()
+		if s.sweeps != 2 || emitted != 1 || len(s.cleanUps) != 6 {
+			t.Fatalf("%d sweeps, %d events, %d cleanups; want 2, 1, 6", s.sweeps, emitted, len(s.cleanUps))
+		}
+	})
+}
+
+// A failing store is not retried before the next tick.
+func TestSweeperStopsBacklogOnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := &backlogSweeper{backlog: 5, onCleanUp: func(call int) error {
+			if call == 2 {
+				return errors.New("database failed")
+			}
+			return nil
+		}}
+		ticks := make(chan time.Time)
+		go sweepOn(ctx, s, ticks, func(events.Event) {})
+		ticks <- time.Unix(1_800_000_000, 0)
+		synctest.Wait()
+		if len(s.cleanUps) != 2 {
+			t.Fatalf("%d cleanups, want 2", len(s.cleanUps))
+		}
+	})
+}
+
+// A tick during a backlog gets its sweep before the next cleanup, and
+// cancelling leaves the rest of the backlog.
+func TestSweeperBacklogYields(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ticks := make(chan time.Time, 1)
+		s := &backlogSweeper{backlog: 5}
+		s.onCleanUp = func(call int) error {
+			switch call {
+			case 1:
+				ticks <- time.Unix(1_800_000_060, 0)
+			case 2:
+				cancel()
+			}
+			return nil
+		}
+		done := make(chan struct{})
+		go func() { sweepOn(ctx, s, ticks, func(events.Event) {}); close(done) }()
+		ticks <- time.Unix(1_800_000_000, 0)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("sweeper did not stop")
+		}
+		if s.sweeps != 2 || len(s.cleanUps) != 2 {
+			t.Fatalf("%d sweeps, %d cleanups; want 2, 2", s.sweeps, len(s.cleanUps))
+		}
+	})
 }
 
 func TestSweeperRunsUntilCancelled(t *testing.T) {

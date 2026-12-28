@@ -1,58 +1,66 @@
 import { useTranslation } from 'react-i18next';
 import { CopyField } from '@/components/CopyField';
+import { LinkGroup } from '@/components/LinkGroup';
+import { ResultTitle } from '@/components/ResultTitle';
 import { Button } from '@/components/ui/button';
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardFooter,
-    CardHeader,
-    CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader } from '@/components/ui/card';
+import { formatTime } from '@/lib/format';
 import { type CreatedSecret, secretURL, statusURL } from '@/secrets';
 
 export function Created({
     secret,
     split,
     oneTime,
-    expiresAt,
     onAnother,
 }: {
     secret: CreatedSecret;
     split: boolean;
     oneTime: boolean;
-    expiresAt: number; // unix ms
     onAnother: () => void;
 }) {
     const { t, i18n } = useTranslation();
-    const when = new Intl.DateTimeFormat(i18n.language, {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-    }).format(expiresAt);
+    const { at, approximate } = secret.expiry;
     return (
         <Card>
             <CardHeader>
-                <CardTitle>{t('created.title')}</CardTitle>
+                <ResultTitle>{t('created.title')}</ResultTitle>
                 <CardDescription>
                     {oneTime && `${t('created.oneTimeHint')} `}
-                    {t('created.expiresHint', { when })}
+                    {t(approximate ? 'created.expiresAround' : 'created.expiresHint', {
+                        when: formatTime(at, i18n.language),
+                    })}
                 </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-6">
-                <CopyField
-                    label={t('created.link')}
-                    value={split ? secretURL(secret.id) : secretURL(secret.id, secret.key)}
-                />
-                {split && (
-                    <>
-                        <CopyField label={t('created.key')} value={secret.key} />
-                        <p className="text-sm text-muted-foreground">{t('created.linkOnlyHint')}</p>
-                    </>
-                )}
-                <div className="grid gap-3">
-                    <CopyField label={t('created.status')} value={statusURL(secret)} />
-                    <p className="text-sm text-muted-foreground">{t('created.statusHint')}</p>
-                </div>
+                <LinkGroup kind="send" title={t('created.sendTitle')}>
+                    <CopyField
+                        label={t('created.link')}
+                        value={split ? secretURL(secret.id) : secretURL(secret.id, secret.key)}
+                        copyLabel={t('created.copyLink')}
+                        primary
+                        hint={
+                            <>
+                                {split && `${t('created.linkOnlyHint')} `}
+                                {t('created.recipientHint')}
+                            </>
+                        }
+                    />
+                    {split && (
+                        <CopyField
+                            label={t('created.key')}
+                            value={secret.key}
+                            copyLabel={t('created.copyKey')}
+                        />
+                    )}
+                </LinkGroup>
+                <LinkGroup kind="keep" title={t('created.keepTitle')}>
+                    <CopyField
+                        label={t('created.status')}
+                        value={statusURL(secret)}
+                        copyLabel={t('created.copyStatus')}
+                        hint={t('created.statusHint')}
+                    />
+                </LinkGroup>
             </CardContent>
             <CardFooter>
                 <Button variant="outline" onClick={onAnother}>

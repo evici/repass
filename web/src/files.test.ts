@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import transfer from '../../testdata/vectors/transfer.json';
 import { ApiError } from './api';
 import {
     type Bytes,
@@ -12,6 +13,8 @@ import {
 import { downloadFile, MAX_PART, uploadFile } from './files';
 
 declare const setImmediate: (cb: () => void) => void; // Node; not faked below
+
+const READ = 256 * 1024; // the most plaintext read from a file at once
 
 const pattern = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251) as Bytes;
 
@@ -180,6 +183,89 @@ describe('uploadFile', () => {
         await settle(uploadFile(ks, new Blob([data]), 'sid', 'utok', () => {}));
         expect(srv.attempts[0]).toBe(2);
         expect(await decrypt(ks, concat(srv.parts))).toEqual(data);
+    });
+
+    it.each([0, 1, CHUNK_SIZE, READ - 1, READ, READ + 1, 2 * READ])(
+        'reads a file of %i bytes in slices of at most 256 KiB',
+        async (size) => {
+            const ks = await derive(newKey(false), '');
+            const data = pattern(size);
+            const file = new Blob([data]);
+            const slice = vi.spyOn(file, 'slice');
+            const srv = fakeUploadServer();
+            vi.stubGlobal('fetch', srv.fetch);
+            await uploadFile(ks, file, 'sid', 'utok', () => {});
+            const sizes = slice.mock.results.map((r) => (r.value as Blob).size);
+            expect(sizes.length).toBe(Math.ceil(size / READ));
+            for (const n of sizes) expect(n).toBeLessThanOrEqual(READ);
+            const ct = concat(srv.parts);
+            expect(ct.length).toBe(streamSize(size));
+            expect(await decrypt(ks, ct)).toEqual(data);
+        },
+    );
+
+    it('stops reading the file while a part is being sent', async () => {
+        const ks = await derive(newKey(false), '');
+        const data = pattern(3 * 64 * CHUNK_SIZE);
+        const file = new Blob([data]);
+        const slice = vi.spyOn(file, 'slice');
+        const srv = fakeUploadServer();
+        let release = () => {};
+        const released = new Promise<void>((r) => (release = r));
+        const sending = new Promise<void>((started) => {
+            vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+                started();
+                await released;
+                return srv.fetch(url, init);
+            });
+        });
+        const upload = uploadFile(ks, file, 'sid', 'utok', () => {});
+        await sending;
+        for (let i = 0; i < 100; i++) await new Promise<void>((r) => setImmediate(() => r()));
+        // One part, the slice that completed it, and what the streams queue.
+        expect(slice.mock.calls.length).toBeGreaterThan(0);
+        expect(slice.mock.calls.length * READ).toBeLessThanOrEqual(64 * CHUNK_SIZE + 4 * READ);
+        release();
+        await upload;
+        expect(await decrypt(ks, concat(srv.parts))).toEqual(data);
+    });
+});
+
+// The CLI and the server run the same cases.
+describe('the shared upload contract', () => {
+    it('fills a part up to the limit', async () => {
+        const ks = await derive(newKey(false), '');
+        const srv = fakeUploadServer();
+        vi.stubGlobal('fetch', srv.fetch);
+        await uploadFile(ks, new Blob([pattern(65 * CHUNK_SIZE)]), 'sid', 'utok', () => {});
+        expect(srv.parts.length).toBe(2);
+        expect(srv.parts[0].length).toBe(transfer.max_part_bytes);
+    });
+
+    it.each(transfer.uploads)('$name', async ({ replies, ok }) => {
+        const errors: Record<string, number> = transfer.errors;
+        const complete = 'POST /api/secrets/sid/file/complete';
+        const requests: string[] = [];
+        const parts: Bytes[] = [];
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+            const request = `${init.method} ${url}`;
+            requests.push(request);
+            if (request === complete) return new Response(null, { status: 204 });
+            const reply = replies[parts.length] ?? 'not_found';
+            parts.push(new Uint8Array(init.body as Uint8Array)); // a copy: the buffer is reused
+            if (reply === 'network') throw new TypeError('fetch failed');
+            if (reply === 'stored') return new Response(null, { status: 204 });
+            return Response.json({ error: reply }, { status: errors[reply] });
+        });
+        const ks = await derive(newKey(false), '');
+        const upload = settle(uploadFile(ks, new Blob([pattern(10)]), 'sid', 'utok', () => {}));
+        const last = replies[replies.length - 1];
+        if (ok) await upload;
+        else await expect(upload).rejects.toMatchObject({ status: errors[last], code: last });
+        const puts = replies.map(() => 'PUT /api/secrets/sid/file/0');
+        expect(requests).toEqual(ok ? [...puts, complete] : puts);
+        for (const part of parts) expect(part).toEqual(parts[0]);
+        expect(await decrypt(ks, parts[0])).toEqual(pattern(10));
     });
 });
 

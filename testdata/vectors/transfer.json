@@ -1,0 +1,35 @@
+{
+    "max_part_bytes": 4195336,
+    "errors": {
+        "already_answered": 409,
+        "internal": 500,
+        "not_found": 404,
+        "out_of_order": 409,
+        "rate_limited": 429,
+        "too_large": 413
+    },
+    "uploads": [
+        { "name": "stored at once", "replies": ["stored"], "ok": true },
+        { "name": "transient failures", "replies": ["network", "internal", "stored"], "ok": true },
+        { "name": "lost response, then out of order", "replies": ["network", "out_of_order"], "ok": true },
+        { "name": "5xx, then out of order", "replies": ["internal", "out_of_order"], "ok": true },
+        { "name": "out of order on the first attempt", "replies": ["out_of_order"], "ok": false },
+        { "name": "another 409 on a retry", "replies": ["internal", "already_answered"], "ok": false },
+        { "name": "gone on a retry", "replies": ["internal", "not_found"], "ok": false },
+        { "name": "not found", "replies": ["not_found"], "ok": false },
+        { "name": "too large", "replies": ["too_large"], "ok": false },
+        { "name": "rate limited", "replies": ["rate_limited"], "ok": false },
+        { "name": "5xx until the retries run out", "replies": ["internal", "internal", "internal", "internal"], "ok": false },
+        { "name": "stored on the last retry", "replies": ["internal", "internal", "internal", "stored"], "ok": true }
+    ],
+    "create": {
+        "now": "2027-01-15T08:00:00.900Z",
+        "expires_in": 60,
+        "response": {
+            "id": "synthetic-id",
+            "status_token": "synthetic-status",
+            "upload_token": "synthetic-upload",
+            "expires_at": "2027-01-15T08:01:00Z"
+        }
+    }
+}

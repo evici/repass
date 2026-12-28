@@ -27,7 +27,7 @@ type Webhook struct {
 	url     string
 	secret  []byte
 	client  *http.Client
-	queue   chan []byte
+	queue   *queue[[]byte]
 	backoff []time.Duration // wait before each retry
 	sleep   func(ctx context.Context, d time.Duration) bool
 }
@@ -41,11 +41,14 @@ func NewWebhook(url, secret string) *Webhook {
 			// A redirect counts as a failure; following it would drop the POST body.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		queue:   make(chan []byte, queueSize),
+		queue:   newQueue[[]byte](),
 		backoff: []time.Duration{time.Second, 10 * time.Second, time.Minute},
 		sleep:   sleep,
 	}
 }
+
+// Stats returns the delivery counts and the age of the oldest pending event.
+func (w *Webhook) Stats() Stats { return w.queue.snapshot() }
 
 // sleep waits for d; it returns false when ctx ends first.
 func sleep(ctx context.Context, d time.Duration) bool {
@@ -63,12 +66,11 @@ func sleep(ctx context.Context, d time.Duration) bool {
 func (w *Webhook) Emit(e events.Event) {
 	body, err := json.Marshal(e)
 	if err != nil {
-		log.Printf("webhook: %v", err)
+		w.queue.unqueued()
+		log.Printf("webhook: could not encode a %s event", e.Event)
 		return
 	}
-	select {
-	case w.queue <- body:
-	default:
+	if !w.queue.add(body) {
 		log.Printf("webhook: queue full, dropped a %s event", e.Event)
 	}
 }
@@ -79,7 +81,7 @@ func (w *Webhook) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case body := <-w.queue:
+		case body := <-w.queue.items:
 			w.deliver(ctx, body)
 		}
 	}
@@ -90,15 +92,19 @@ func (w *Webhook) deliver(ctx context.Context, body []byte) {
 	for i := 0; ; i++ {
 		err := w.post(ctx, body)
 		if err == nil {
+			w.queue.sent()
 			return
 		}
 		if i == len(w.backoff) {
-			log.Printf("webhook: giving up after %d attempts: %v", i+1, err)
+			w.queue.failed()
+			log.Printf("webhook: giving up after %d attempts: %s", i+1, reason(err))
 			return
 		}
 		if !w.sleep(ctx, w.backoff[i]) {
+			w.queue.abandoned()
 			return
 		}
+		w.queue.retried()
 	}
 }
 

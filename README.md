@@ -31,6 +31,8 @@ How repass compares with similar self-hosted tools, based on each project's own 
 
 ## Running
 
+[docs/operations.md](docs/operations.md) has a local demo, a production setup for one organization, backup advice, and release verification.
+
 ### Docker
 
 ```sh
@@ -88,6 +90,7 @@ Every flag can also be set with an environment variable: `REPASS_` plus the flag
 | `--oidc-email-claim` | `email` | ID token claim holding the email. `email_verified` is checked only for `email`; for another claim (e.g. `preferred_username` on Entra ID), use one users can't edit. |
 | `--api-token` | | Comma-separated API tokens as `name:secret`. The name is recorded as the actor. Each secret must be unique and at least 32 characters (e.g. `openssl rand -hex 32`). |
 | `--audit-log` | stdout | File to append the JSON audit log to. |
+| `--request-ready-events` | `false` | Also emit `request.ready` when a request's answer can be opened. `request.answered` only means it was submitted. |
 | `--webhook-url` | | URL to POST every event to (auth denials capped per client IP). Needs `--webhook-secret`. |
 | `--webhook-secret` | | HMAC-SHA256 key for the `Repass-Signature` header. |
 | `--smtp-host` | | SMTP relay. Enables the "notify me" option for logged-in users. |
@@ -125,12 +128,12 @@ Pick one:
 
 ## Notifications, webhook, audit log
 
-- **Email:** logged-in creators can opt in to an email when their secret is first opened or their request is answered. The email holds only the secret's id hash and the time.
+- **Email:** logged-in creators can opt in to an email when their secret is first opened or their request's answer is ready to open (for a file, once its upload completes). The email holds only the secret's id hash and the time.
 - **Webhook:** every event is POSTed as JSON to `--webhook-url` with `Repass-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`. Failed deliveries are retried 3 times with backoff.
 - **Audit log:** one JSON line per create, open, burn, expiry, request event, login, logout, and auth denial, with `ts, event, id_hash, actor, ip, one_time, has_file, expires_at` (and `reason` for burns and denials). No raw ids, tokens, or ciphertext. Auth denials are capped per client IP (a burst of 10, then 10 a minute); metrics still count them all. The webhook gets the same events.
-- **Metrics:** `repass_events_total{event=…}` and the `repass_http_request_duration_seconds` histogram.
+- **Metrics:** event counts, request latency, webhook and email delivery, and file cleanup. [docs/operations.md](docs/operations.md#monitoring) says what to watch.
 
-The webhook and email queues live in memory: deliveries still pending when the server stops are lost.
+The webhook and email queues live in memory: deliveries still pending when the server stops are lost, and new ones are dropped while a queue is full. [docs/lifecycle.md](docs/lifecycle.md) explains what each event does and doesn't prove.
 
 ## Security model
 
@@ -143,7 +146,7 @@ The server never sees the key, so it can't read secrets, but you still trust it 
 
 ## CLI
 
-```sh
+```bash
 export REPASS_URL=https://secrets.example.com
 export REPASS_TOKEN=...            # only if the server needs auth to create
 
@@ -152,7 +155,18 @@ repass send report.pdf --expiry 1w --keep        # readable until expiry
 repass send key.pem --password --split           # asks for a password; prints link and key apart
 repass get 'https://secrets.example.com/s/…#…'   # prints the text or saves the file
 repass get LINK --key KEY -o out.pdf
+repass get - < link.txt                          # reads the link from stdin, not the shell history
+# Bash: counts the bytes, which are written only once the whole file is verified; fails if repass does
+(set -o pipefail; repass get - -o - < link.txt | wc -c)
+repass send key.pem --status-file key.status     # saves the private status link to a new file
 ```
+
+This describes the current source; build it with `make build`. The CLI in v0.1.7-rc.1 and earlier has no `--status-file`, `--no-status`, or `--stream`, can't read a link from stdin, and writes `-o -` output while decrypting.
+
+- **Output:** a file is written only once all of it has been verified. For `-o -`, the CLI first stores the ciphertext in a private temporary file, so the temp directory (`TMPDIR`) needs room for it. `--stream`, which works only with `-o -`, skips that and writes while decrypting: don't let anything act on the output until the exit status is 0.
+- **Write errors:** a full disk or broken pipe during the final write can still leave partial output, so check the exit status in any case. A pipeline normally reports only its last command's status; in Bash, `set -o pipefail` makes it fail when `repass` does. By then a one-time link is used up.
+- **File names:** without `-o`, an existing file is never overwritten. If the name is taken or unsafe, the CLI asks for another one when it runs in a terminal and fails otherwise, which uses up a one-time link. In scripts, give a path with `-o`; it replaces an existing file.
+- **Status link:** `send` prints it to stderr. `--status-file PATH` writes it to a new file instead (mode 0600; on Windows the directory's permissions apply), and `--no-status` drops it, for example to keep it out of CI logs.
 
 Links made by the CLI open in the browser and the other way round.
 

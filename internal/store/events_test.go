@@ -63,8 +63,8 @@ func newReq(t *testing.T, s *SQLite, expires time.Time) CreatedRequest {
 func answer(t *testing.T, s *SQLite, id string, hasFile bool) {
 	t.Helper()
 	ns := NewSecret{Meta: pwMeta, Verifier: ver, KeyVerifier: kver, EphPub: []byte("eph"), HasFile: hasFile, FileSize: 1}
-	if _, exp, err := s.Respond(ctx, id, []byte("proof"), ns, t0); err != nil || exp.IsZero() {
-		t.Fatalf("respond: %v, expires %v", err, exp)
+	if a, err := s.Respond(ctx, id, []byte("proof"), ns, at(t0)); err != nil || a.ExpiresAt.IsZero() {
+		t.Fatalf("respond: %+v, %v", a, err)
 	}
 }
 

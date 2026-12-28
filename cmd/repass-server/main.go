@@ -109,6 +109,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fset.StringVar(&cfg.auth.EmailClaim, "oidc-email-claim", "email", "ID token claim holding the user's email, e.g. preferred_username for Entra ID; email_verified is checked only for \"email\", so use a claim users cannot edit")
 	fset.Var(tokens{&cfg.auth.APITokens}, "api-token", "comma-separated API tokens as name:secret")
 	fset.StringVar(&cfg.auditLog, "audit-log", "", "file to append the JSON audit log to (default stdout)")
+	fset.BoolVar(&cfg.api.ReadyEvents, "request-ready-events", false, "also emit request.ready when a request's answer can be opened; request.answered only means it was submitted")
 	fset.StringVar(&cfg.webhookURL, "webhook-url", "", "URL to POST every event to (auth.denied capped per client IP), signed with --webhook-secret")
 	fset.StringVar(&cfg.webhookSecret, "webhook-secret", "", "HMAC-SHA256 key for the Repass-Signature header")
 	fset.StringVar(&cfg.mail.Host, "smtp-host", "", "SMTP relay for notification emails; enables the notify option for logged-in users")
@@ -221,15 +222,6 @@ func (v prefixes) Set(s string) error {
 		*v.p = append(*v.p, p.Masked())
 	}
 	return nil
-}
-
-// warnings lists settings that are valid but probably not what the operator meant.
-func warnings(cfg config) []string {
-	var w []string
-	if cfg.api.RequireAuth && cfg.auth.Issuer != "" && len(cfg.auth.AllowedDomains) == 0 {
-		w = append(w, "require-auth without oidc-allowed-domains lets every account at the identity provider create secrets")
-	}
-	return w
 }
 
 // minTokenLen is the shortest API token secret accepted: wrong tokens aren't
@@ -360,12 +352,15 @@ func serveMetrics(addr string, m *server.Metrics) {
 }
 
 // startMailer starts the notification mailer when an SMTP relay is set and
-// hands it to the API; it runs until ctx is done.
+// hands it to the API and metrics; it runs until ctx is done.
 func startMailer(ctx context.Context, cfg *config) {
 	if cfg.mail.Host == "" {
 		return
 	}
 	m := notify.NewMailer(cfg.mail)
+	if cfg.server.Metrics != nil {
+		cfg.server.Metrics.AddQueue("email", m.Stats)
+	}
 	go m.Run(ctx)
 	cfg.api.Notify = m.Notify
 }
@@ -376,18 +371,40 @@ const minTextBytes = 256
 
 type sweeper interface {
 	Sweep(ctx context.Context, now time.Time) ([]store.Expired, error)
+	CleanUp(ctx context.Context, now time.Time) (more bool, err error)
 }
 
-// sweepEvery runs sweep on every tick until ctx is done.
+// sweepEvery runs sweepOn with a tick per interval.
 func sweepEvery(ctx context.Context, st sweeper, interval time.Duration, emit func(events.Event)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	sweepOn(ctx, st, tick.C, emit)
+}
+
+// sweepOn runs sweep on every tick until ctx is done. A sweep deletes a limited
+// number of files, so CleanUp then works off the rest without waiting for the
+// next tick, which still gets its sweep if it comes before the end.
+func sweepOn(ctx context.Context, st sweeper, ticks <-chan time.Time, emit func(events.Event)) {
 	for {
+		var now time.Time
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-tick.C:
+		case now = <-ticks:
 			sweep(ctx, st, now, emit)
+		}
+		for more := true; more; {
+			select {
+			case <-ctx.Done():
+				return
+			case now = <-ticks:
+				sweep(ctx, st, now, emit)
+			default:
+			}
+			var err error
+			if more, err = st.CleanUp(ctx, now); err != nil {
+				log.Printf("cleanup: %s", sweepReason(err))
+			}
 		}
 	}
 }
@@ -396,7 +413,7 @@ func sweepEvery(ctx context.Context, st sweeper, interval time.Duration, emit fu
 func sweep(ctx context.Context, st sweeper, now time.Time, emit func(events.Event)) {
 	expired, err := st.Sweep(ctx, now)
 	if err != nil {
-		log.Printf("sweep: %v", err)
+		log.Printf("sweep: %s", sweepReason(err))
 	}
 	for _, x := range expired {
 		e := events.Event{TS: now, Event: events.SecretExpired, IDHash: events.IDHash(x.ID),
@@ -421,6 +438,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	log.Print("policy: ", policy(cfg))
 	for _, w := range warnings(cfg) {
 		log.Print("warning: ", w)
 	}
@@ -440,24 +458,32 @@ func main() {
 	}
 	logged := events.Audit(audit)
 	var counted func(events.Event)
+	var sw sweeper = st
 	if cfg.metricsAddr != "" {
 		m := server.NewMetrics()
+		m.CleanupAge = func(ctx context.Context) (time.Duration, error) { return st.OldestCleanup(ctx, time.Now()) }
 		cfg.server.Metrics = m
 		counted = m.Emit
-		go serveMetrics(cfg.metricsAddr, m)
+		sw = countedSweeper{st, m.CleanupFailed}
 	}
 	if cfg.webhookURL != "" {
 		wh := notify.NewWebhook(cfg.webhookURL, cfg.webhookSecret)
+		if cfg.server.Metrics != nil {
+			cfg.server.Metrics.AddQueue("webhook", wh.Stats)
+		}
 		go wh.Run(bg)
 		logged = events.Fanout(logged, wh.Emit)
 	}
 	emit := newEmitter(time.Now, logged, counted)
 	startMailer(bg, &cfg)
+	if cfg.server.Metrics != nil { // complete now
+		go serveMetrics(cfg.metricsAddr, cfg.server.Metrics)
+	}
 	handler, err := newHandler(cfg, st, assets, time.Now, emit)
 	if err != nil {
 		log.Fatal(err)
 	}
-	go sweepEvery(bg, st, time.Minute, emit)
+	go sweepEvery(bg, sw, time.Minute, emit)
 	srv, err := newServer(cfg, handler)
 	if err != nil {
 		log.Fatal(err)
