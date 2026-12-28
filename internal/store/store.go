@@ -111,6 +111,9 @@ func (s *SQLite) migrate() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&current); err != nil {
 		return err
 	}
+	if current > len(names) {
+		return fmt.Errorf("the database was migrated by a newer version of repass (schema %d, this version supports up to %d)", current, len(names))
+	}
 	for i := current; i < len(names); i++ {
 		body, err := migrations.ReadFile(names[i])
 		if err != nil {

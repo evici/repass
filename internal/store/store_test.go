@@ -472,6 +472,25 @@ func TestReopenKeepsData(t *testing.T) {
 	}
 }
 
+// A database migrated by a newer version is refused and left as it is.
+func TestNewerDatabaseRefused(t *testing.T) {
+	s, dir := openStore(t)
+	if _, err := s.db.Exec("PRAGMA user_version = 9999"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	for range 2 { // a refusal must not change the version
+		s, err := Open(dir)
+		if err == nil {
+			s.Close()
+			t.Fatal("opened a database from a newer version")
+		}
+		if !strings.Contains(err.Error(), "newer version of repass") {
+			t.Fatalf("err = %v", err)
+		}
+	}
+}
+
 // Secrets burned before migration 002 get a reason derived from their attempts.
 func TestMigrationBackfillsBurnReason(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
