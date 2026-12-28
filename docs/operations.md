@@ -67,7 +67,7 @@ WantedBy=multi-user.target
 
 At startup the server logs one `policy:` line with switches and counts, and a `warning:` line for each risky combination. Resolve every warning before you let users in. The absence of warnings doesn't prove that the proxy or identity provider is set up correctly.
 
-**Only one running server may own the data directory.** Stop the old process before starting its replacement; don't do rolling deployments. An upgrade may migrate the database, and there is no downgrade. Test the upgrade on synthetic data first.
+**Only one running server may own the data directory.** Stop the old process before starting its replacement; don't do rolling deployments. An upgrade may migrate the database, and there is no downgrade: the server refuses to start on a database from a newer version, but v0.1.7-rc.1 and earlier start without this check. Test the upgrade on synthetic data first.
 
 ### Who can create and open
 
